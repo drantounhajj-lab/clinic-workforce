@@ -359,13 +359,14 @@ export default function TeamScreen() {
                     {i + 1}. {l.title} {done ? "✓" : ""}
                   </Text>
                   {l.kind === "text" && l.body ? <Text style={styles.body}>{l.body}</Text> : null}
-                  <Button title={l.kind === "text" ? t.markRead : t.openLesson} onPress={() => lessonDone(openCourse.c, l)} />
+                  {!(l.kind === "text" && done) && <Button title={l.kind === "text" ? t.markRead : t.openLesson} onPress={() => lessonDone(openCourse.c, l)} />}
                 </View>
               );
             })}
             {openCourse.c.quiz.length > 0 && (
               <>
                 <Label>{t.quizTitle(openCourse.c.pass_percent)}</Label>
+                {openCourse.c.passed_at ? <Tag text={`${t.passed} · ${openCourse.c.best_score} %`} tone="ok" /> : null}
                 {openCourse.c.quiz.map((q, qi) => (
                   <View key={q.id} style={styles.question}>
                     <Text style={styles.qLabel}>

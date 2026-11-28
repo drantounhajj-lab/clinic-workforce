@@ -153,6 +153,7 @@ const en = {
   offerErrors: { not_open: "This shift already has someone.", started: "This shift has started.", not_allowed: "You can't schedule at this clinic." } as Record<string, string>,
   offeredTo: (n: number) => (n === 0 ? "Nobody eligible (or already invited)." : `Offered to ${n} ${n > 1 ? "people" : "person"}. The first to accept gets it.`),
   unavailableLower: "unavailable",
+  allDayLower: "all day",
   everyOtherWeek: (from: string) => `every other week${from ? ` (from ${from})` : ""}`,
   requestedFrom: (d: string) => `Requested, from ${d}`,
   until: "until",
@@ -331,14 +332,14 @@ const en = {
   exportExcel: "Export to Excel",
   exportWarning: (unapproved: number, problems: number, corrections: number) =>
     [
-      unapproved ? `${unapproved} timesheet(s) not approved` : "",
+      unapproved ? `${unapproved} timesheet${unapproved === 1 ? "" : "s"} not approved` : "",
       problems ? `${problems} with missing punches` : "",
-      corrections ? `${corrections} correction request(s) pending` : "",
+      corrections ? `${corrections} correction request${corrections === 1 ? "" : "s"} pending` : "",
     ]
       .filter(Boolean)
       .join(", ") + ". Export anyway? (They're listed on the \"To check\" sheet.)",
   timesheetFile: "timesheets",
-  pendingCorrectionsBanner: (n: number) => `${n} punch correction request(s) waiting.`,
+  pendingCorrectionsBanner: (n: number) => `${n} punch correction request${n === 1 ? "" : "s"} waiting.`,
   payrollNumber: "Payroll #",
   missingPayroll: "missing",
   regularHours: "Regular h",
@@ -564,6 +565,7 @@ const fr: typeof en = {
   offerErrors: { not_open: "Ce quart a déjà quelqu'un.", started: "Ce quart est commencé.", not_allowed: "Vous ne pouvez pas faire l'horaire de cette clinique." },
   offeredTo: (n: number) => (n === 0 ? "Personne d'admissible (ou déjà invité)." : `Offert à ${n} personne${n > 1 ? "s" : ""}. La première qui accepte l'obtient.`),
   unavailableLower: "non disponible",
+  allDayLower: "toute la journée",
   everyOtherWeek: (from: string) => `aux 2 semaines${from ? ` (à partir du ${from})` : ""}`,
   requestedFrom: (d: string) => `Demandées, à partir du ${d}`,
   until: "jusqu'au",
@@ -742,14 +744,14 @@ const fr: typeof en = {
   exportExcel: "Exporter vers Excel",
   exportWarning: (unapproved, problems, corrections) =>
     [
-      unapproved ? `${unapproved} feuille(s) non approuvée(s)` : "",
+      unapproved ? `${unapproved} feuille${unapproved > 1 ? "s" : ""} non approuvée${unapproved > 1 ? "s" : ""}` : "",
       problems ? `${problems} avec des pointages manquants` : "",
-      corrections ? `${corrections} demande(s) de correction en attente` : "",
+      corrections ? `${corrections} demande${corrections > 1 ? "s" : ""} de correction en attente` : "",
     ]
       .filter(Boolean)
       .join(", ") + ". Exporter quand même? (Elles sont listées dans l'onglet « À vérifier ».)",
   timesheetFile: "feuilles-de-temps",
-  pendingCorrectionsBanner: (n) => `${n} demande(s) de correction de pointage en attente.`,
+  pendingCorrectionsBanner: (n) => `${n} demande${n > 1 ? "s" : ""} de correction de pointage en attente.`,
   payrollNumber: "No de paie",
   missingPayroll: "manquant",
   regularHours: "H régulières",

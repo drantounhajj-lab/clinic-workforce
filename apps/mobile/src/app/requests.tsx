@@ -160,9 +160,18 @@ export default function RequestsScreen() {
           const r = shown.find((x) => x.weekday === i && pick(x));
           return r ? { on: true, start: fromHm(r.start_time), end: fromHm(r.end_time) } : { on: false, start: atTime(8), end: atTime(17) };
         });
+      // Keep the pattern's own dates, so sending it again doesn't move its start or drop its end.
+      const startDay = shown[0].effective_from > today ? shown[0].effective_from : today;
+      const start = new Date(`${startDay}T12:00:00`);
+      setStartsOn(start);
+      setHasEnd(!!shown[0].effective_to);
+      if (shown[0].effective_to) setEndsOn(new Date(`${shown[0].effective_to}T12:00:00`));
+      // Week A is the week of the start date; pick the stored anchor that falls on the same alternation.
+      let [a, b] = anchors;
+      if (alt && a && Math.round(Math.abs(Date.parse(a) - Date.parse(mondayOf(start))) / (7 * 86_400_000)) % 2 === 1) [a, b] = [b, a];
       setAlternate(alt);
-      setWeekA(fill((r) => !alt || r.anchor_week === anchors[0]));
-      if (alt) setWeekB(fill((r) => r.anchor_week === anchors[1]));
+      setWeekA(fill((r) => !alt || r.anchor_week === a));
+      if (alt) setWeekB(fill((r) => r.anchor_week === b));
       setOnlyAt(shown[0].location_ids ?? []);
     }
   }, [me]);

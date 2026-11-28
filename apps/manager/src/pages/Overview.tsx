@@ -130,7 +130,7 @@ export function Overview() {
 
   return (
     <div className="stack-lg">
-      <section className="card toolbar">
+      <section className="card controls">
         <div className="weeknav">
           <button type="button" className="icon" onClick={() => setWeek(addDays(week, -7))} aria-label={t.previousWeek}>
             ‹
@@ -311,7 +311,7 @@ export function Overview() {
                   {p.reminded_at && (
                     <span className="muted">
                       {" "}
-                      · {t.remindedAt(new Intl.DateTimeFormat(lang === "fr" ? "fr-CA" : "en-CA", { dateStyle: "short", timeStyle: "short" }).format(new Date(p.reminded_at)))}
+                      · {t.remindedAt(new Intl.DateTimeFormat(lang === "fr" ? "fr-CA" : "en-CA", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(p.reminded_at)))}
                     </span>
                   )}
                 </span>

@@ -228,7 +228,7 @@ export function Requests({ onChange }: { onChange?: () => void }) {
   const pendingAvailability = [...new Set(availability.filter((a) => a.status === "pending").map((a) => a.person_id))];
   const describeRule = (a: AvailabilityRule) =>
     [
-      `${t.days[a.weekday]} ${a.start_time.slice(0, 5)}–${a.end_time.slice(0, 5)}`,
+      a.start_time.slice(0, 5) === "00:00" && a.end_time.slice(0, 5) >= "23:59" ? `${t.days[a.weekday]} · ${t.allDayLower}` : `${t.days[a.weekday]} ${a.start_time.slice(0, 5)}–${a.end_time.slice(0, 5)}`,
       a.kind === "unavailable" ? t.unavailableLower : "",
       a.every_weeks === 2 ? t.everyOtherWeek(a.anchor_week ? day(a.anchor_week) : "") : "",
       a.location_ids?.length ? a.location_ids.map(clinicName).join(", ") : "",

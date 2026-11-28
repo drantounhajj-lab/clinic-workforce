@@ -97,7 +97,7 @@ export function Kiosks() {
               <li key={d.id} className="row spread">
                 <span>
                   <strong>{d.name}</strong> · {managedLocations.find((l) => l.id === d.location_id)?.name}
-                  <span className="muted small"> · {new Date(d.created_at).toLocaleDateString(lang === "fr" ? "fr-CA" : "en-CA")}</span>
+                  <span className="muted small"> · {new Date(d.created_at).toLocaleDateString(lang === "fr" ? "fr-CA" : "en-CA", { day: "numeric", month: "short", year: "numeric" })}</span>
                 </span>
                 <button type="button" className="link danger" onClick={() => remove(d.id)}>
                   {t.remove}

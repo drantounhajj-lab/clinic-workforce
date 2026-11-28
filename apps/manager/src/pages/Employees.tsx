@@ -82,7 +82,10 @@ export function Employees() {
   }
 
   function startEdit(p: Person, e: Employment | undefined) {
-    const roles = data!.roles.filter((r) => r.person_id === p.id);
+    // A person can work for several employers: only the roles at this employer are edited here.
+    const company = e?.company_id ?? hireableCompanies[0]?.id ?? "";
+    const companyClinics = data!.locations.filter((l) => l.company_id === company).map((l) => l.id);
+    const roles = data!.roles.filter((r) => r.person_id === p.id && (r.company_id === company || (r.location_id != null && companyClinics.includes(r.location_id))));
     setDraft({
       personId: p.id,
       employmentId: e?.id ?? null,
@@ -97,7 +100,7 @@ export function Employees() {
         : roles.some((r) => r.role === "clinic_manager")
           ? "clinic_manager"
           : (() => {
-              const a = data!.customAssignments.find((x) => x.person_id === p.id);
+              const a = data!.customAssignments.find((x) => x.person_id === p.id && companyClinics.includes(x.location_id));
               return a ? `custom:${a.custom_role_id}` : "employee";
             })(),
       jobRoleId: e?.job_role_id ?? "",
@@ -166,7 +169,9 @@ export function Employees() {
       must(await supabase.from("custom_role_assignments").insert(customToAdd.map((location_id) => ({ person_id: personId, custom_role_id: customId, location_id }))));
     }
     {
-      const existing = data!.roles.filter((r) => r.person_id === personId && r.role !== "owner");
+      const existing = data!.roles.filter(
+        (r) => r.person_id === personId && r.role !== "owner" && (r.company_id === d.company_id || (r.location_id != null && companyClinics.includes(r.location_id))),
+      );
       const wanted =
         d.role === "company_admin"
           ? [{ role: "company_admin", company_id: d.company_id, location_id: null }]
@@ -259,15 +264,24 @@ export function Employees() {
                     {p.phone && <div className="muted">{p.phone}</div>}
                   </td>
                   <td className="small">{roles.length ? roles.join(" · ") : t.roles.employee}</td>
-                  <td className="small">{positionName(emps[0]?.job_role_id) || "—"}</td>
+                  <td className="small">{[...new Set(emps.map((e) => positionName(e.job_role_id)).filter(Boolean))].join(", ") || "—"}</td>
                   <td className="small">{clinicNames || "—"}</td>
-                  <td className="small mono">{emps[0]?.desired_weekly_minutes != null ? `${emps[0].desired_weekly_minutes / 60} h` : "—"}</td>
+                  <td className="small mono">{emps.filter((e) => e.desired_weekly_minutes != null).map((e) => `${e.desired_weekly_minutes! / 60} h`).join(" + ") || "—"}</td>
                   <td className="actions">
                     {editable && emps.length <= 1 && (
                       <button type="button" className="link" onClick={() => startEdit(p, emps[0])}>
                         {t.edit}
                       </button>
                     )}
+                    {editable &&
+                      emps.length > 1 &&
+                      emps
+                        .filter((e) => isOwner || e.employment_locations.some((x) => managesLocation(x.location_id)))
+                        .map((e) => (
+                          <button key={e.id} type="button" className="link" onClick={() => startEdit(p, e)}>
+                            {t.edit} · {data.companies.find((c) => c.id === e.company_id)?.legal_name}
+                          </button>
+                        ))}
                     {isOwner && p.id !== data.me.id && (
                       <button type="button" className="link danger" onClick={() => removePerson(p)}>
                         {t.remove}

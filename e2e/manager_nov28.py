@@ -305,7 +305,7 @@ with sync_playwright() as p:
     w.report()
 
     # ---- English page
-    page.evaluate("localStorage.setItem('cw-lang', 'en')")
+    page.evaluate("localStorage.setItem('cw-manager-lang', 'en')")
     page.reload()
     page.wait_for_timeout(1200)
     page.goto(f"{APP}/#team")

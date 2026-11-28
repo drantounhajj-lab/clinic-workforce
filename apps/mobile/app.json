@@ -51,7 +51,8 @@
         "expo-image-picker",
         {
           "photosPermission": "Choose a photo to attach to a form (for example a sterilization report).",
-          "cameraPermission": "Take a photo to attach to a form (for example a sterilization report)."
+          "cameraPermission": "Take a photo to attach to a form (for example a sterilization report).",
+          "microphonePermission": false
         }
       ],
       [

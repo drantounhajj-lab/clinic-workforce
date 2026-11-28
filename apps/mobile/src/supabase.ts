@@ -4,8 +4,9 @@ import { createClient } from "@supabase/supabase-js";
 import { AppState } from "react-native";
 
 // Public values (safe to ship). Data is protected by row-level security on the server.
-const SUPABASE_URL = "https://tmxnbqjlagsyoujppkpb.supabase.co";
-const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_LCXXQ4bJc_tu0U6Xiq4Rrw_5BLjdmpJ";
+// EXPO_PUBLIC_SUPABASE_URL / _KEY are only set for local test builds; store builds use the live project.
+const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL || "https://tmxnbqjlagsyoujppkpb.supabase.co";
+const SUPABASE_PUBLISHABLE_KEY = process.env.EXPO_PUBLIC_SUPABASE_KEY || "sb_publishable_LCXXQ4bJc_tu0U6Xiq4Rrw_5BLjdmpJ";
 
 export const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
   auth: {

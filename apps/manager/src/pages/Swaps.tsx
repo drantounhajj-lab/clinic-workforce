@@ -44,7 +44,7 @@ export function Swaps({ onChange }: { onChange?: () => void }) {
     const tz = location(s.location_id)?.timezone ?? "America/Toronto";
     const locale = lang === "fr" ? "fr-CA" : "en-CA";
     const day = new Intl.DateTimeFormat(locale, { timeZone: tz, weekday: "short", day: "numeric", month: "short" }).format(new Date(s.starts_at));
-    const time = (iso: string) => new Intl.DateTimeFormat(locale, { timeZone: tz, hour: "2-digit", minute: "2-digit" }).format(new Date(iso));
+    const time = (iso: string) => new Intl.DateTimeFormat("en-CA", { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(iso));
     return `${day} · ${time(s.starts_at)}–${time(s.ends_at)} · ${location(s.location_id)?.name ?? ""}`;
   };
 

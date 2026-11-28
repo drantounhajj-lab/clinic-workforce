@@ -202,7 +202,7 @@ export function StaffingRatios({ locationId }: { locationId: string }) {
           <li key={r.id} className="row spread">
             <span>{t.ratioText(r.trigger_count, pos(r.trigger_job_role_id), r.required_count, pos(r.required_job_role_id))}</span>
             {editable && (
-              <button type="button" className="link small" onClick={() => run(async () => void must(await supabase.from("staffing_ratio_rules").delete().eq("id", r.id)))}>
+              <button type="button" className="link danger" onClick={() => run(async () => void must(await supabase.from("staffing_ratio_rules").delete().eq("id", r.id)))}>
                 {t.remove}
               </button>
             )}
