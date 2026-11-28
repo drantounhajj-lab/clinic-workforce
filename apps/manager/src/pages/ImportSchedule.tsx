@@ -1,3 +1,4 @@
+import { useEscape } from "../useEscape";
 import { useState } from "react";
 import { downloadBlob } from "../excel";
 import { friendly } from "../i18n";
@@ -108,6 +109,7 @@ function parseCsv(text: string): string[][] {
 }
 
 export function ImportSchedule({ locationId, onClose, onDone }: { locationId: string; onClose: () => void; onDone: (text: string) => Promise<void> }) {
+  useEscape(onClose);
   const { t, lang, data } = useSession();
   const [rows, setRows] = useState<Row[] | null>(null);
   const [error, setError] = useState("");

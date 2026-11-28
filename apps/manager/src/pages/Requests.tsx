@@ -187,7 +187,15 @@ export function Requests({ onChange }: { onChange?: () => void }) {
       return;
     }
     const freed = (res.released as string[]) ?? [];
-    if (freed.length) setReleased({ requestId: r.id, personId: r.person_id, shifts: mine.filter((s) => freed.includes(s.id)) });
+    if (freed.length) {
+      // A partial-day leave frees a new, shorter open shift: read the freed shifts back.
+      const rows = ((await supabase.from("shifts").select("id, location_id, starts_at, ends_at, week_start").in("id", freed).order("starts_at")).data ?? []) as Omit<Impact, "location_name" | "can_schedule" | "gaps">[];
+      setReleased({
+        requestId: r.id,
+        personId: r.person_id,
+        shifts: rows.map((x) => ({ ...x, location_name: data?.locations.find((l) => l.id === x.location_id)?.name ?? "", can_schedule: true, gaps: [] })),
+      });
+    }
     await load();
     onChange?.();
   }

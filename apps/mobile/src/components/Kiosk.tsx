@@ -144,7 +144,7 @@ function Station() {
 
   return (
     <SafeAreaView style={styles.safe}>
-      <ScrollView contentContainerStyle={styles.page}>
+      <ScrollView contentContainerStyle={[styles.page, wide && { flexGrow: 1 }]}>
         <Pressable delayLongPress={3000} onLongPress={() => supabase.auth.signOut()} accessibilityHint={t.kioskExit}>
           <View style={styles.head}>
             <Text style={styles.title}>{kiosk?.location_name}</Text>
@@ -152,7 +152,7 @@ function Station() {
           </View>
         </Pressable>
 
-        <View style={[styles.body, wide && { flexDirection: "row" }]}>
+        <View style={[styles.body, wide && { flexDirection: "row", flex: 1, alignItems: "center" }]}>
           <View style={styles.panel}>
             <View style={styles.qrBox}>{qr ? <QRCode value={qr.payload} size={Math.min(wide ? 300 : width - 120, 320)} /> : null}</View>
             <Text style={styles.code}>{qr?.code ?? "······"}</Text>

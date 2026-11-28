@@ -1,3 +1,4 @@
+import { useEscape } from "../useEscape";
 import { addDays, zonedToUtc } from "@clinic-workforce/rules";
 import { buildTimesheets, recentPayPeriods, type TimesheetRow, toHours } from "@clinic-workforce/timesheet";
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
@@ -30,6 +31,7 @@ export function Timesheets() {
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [adding, setAdding] = useState<{ personId: string; locationId: string; kind: "in" | "out"; date: string; time: string; note: string } | null>(null);
+  useEscape(adding ? () => setAdding(null) : null);
 
   const scopeCompanies = companyId === ALL ? companies : companies.filter((c) => c.id === companyId);
   const scopeLocations = payrollLocations.filter((l) => scopeCompanies.some((c) => c.id === l.company_id));

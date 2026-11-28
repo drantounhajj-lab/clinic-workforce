@@ -1,5 +1,6 @@
+import { useFocusEffect } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { Linking, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { DateTimeField } from "../components/DateTimeField";
 import { Button, Card, Label, Muted, Result, Segmented, Tag } from "../components/ui";
@@ -175,9 +176,12 @@ export default function TeamScreen() {
     setSurveys((s.data as MySurvey[]) ?? []);
     setCourses((c.data as MyCourse[]) ?? []);
   }, [me]);
-  useEffect(() => {
-    load();
-  }, [load]);
+  // Fresh data each time the tab is shown (tabs stay mounted).
+  useFocusEffect(
+    useCallback(() => {
+      load();
+    }, [load]),
+  );
 
   const unread = docs.filter((d) => !d.opened_latest).length;
   const openSurveys = surveys.filter((s) => !s.answered).length;
@@ -289,6 +293,7 @@ export default function TeamScreen() {
         onChange={(v) => {
           setSection(v as Section);
           setResult(null);
+          load();
         }}
       />
       {result && <Result ok={result.ok} title={result.text} />}

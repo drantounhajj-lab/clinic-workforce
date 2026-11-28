@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useFocusEffect } from "expo-router";
+import { useCallback, useState } from "react";
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SwapSheet } from "../components/SwapSheet";
 import { Button, Card, Label, Muted, Result, Tag } from "../components/ui";
@@ -29,7 +30,7 @@ export default function ScheduleScreen() {
     try {
       const locIds = [...new Set(employments.flatMap((e) => e.employment_locations.map((x) => x.location_id)))];
       const none = Promise.resolve({ data: [] as unknown[] });
-      const [list, mine, prefs, open, weeks, claims, offered] = await Promise.all([
+      const [list, mine, prefs, open, weeks, claims, offered, leave] = await Promise.all([
         fetchUpcomingShifts(employments),
         supabase.rpc("my_swaps"),
         loadPrefs(),
@@ -39,8 +40,13 @@ export default function ScheduleScreen() {
         locIds.length ? supabase.from("schedule_weeks").select("location_id, week_start").eq("status", "published").in("location_id", locIds) : none,
         supabase.from("shift_claims").select("shift_id, status"),
         supabase.rpc("my_offers"),
+        supabase.from("time_off_requests").select("start_date, end_date, start_time").eq("status", "approved").gte("end_date", new Date().toISOString().slice(0, 10)),
       ]);
-      setOffers(((offered.data as MyOffer[]) ?? []).filter((o) => o.status === "invited" && o.offer_status === "open"));
+      // Full days off: open shifts on those days aren't offered (the server refuses them too).
+      const daysOff = ((leave.data as { start_date: string; end_date: string; start_time: string | null }[]) ?? []).filter((x) => !x.start_time);
+      const openOffers = ((offered.data as MyOffer[]) ?? []).filter((o) => o.status === "invited" && o.offer_status === "open");
+      const offeredIds = new Set(openOffers.map((o) => o.shift.id));
+      setOffers(openOffers);
       setShifts(list);
       setSwaps((mine.data as MySwap[]) ?? []);
       setCalendarOn(prefs.calendar);
@@ -49,16 +55,23 @@ export default function ScheduleScreen() {
       const fits = (x: Shift & { week_start: string }) =>
         !x.job_role_id ||
         employments.some((e) => e.employment_locations.some((l) => l.location_id === x.location_id) && (!e.job_role_id || e.job_role_id === x.job_role_id));
-      setOpenShifts(((open.data as (Shift & { week_start: string })[]) ?? []).filter((x) => published.has(`${x.location_id}|${x.week_start}`) && fits(x)));
+      setOpenShifts(((open.data as (Shift & { week_start: string })[]) ?? []).filter((x) => {
+        const day = new Date(x.starts_at).toLocaleDateString("en-CA"); // YYYY-MM-DD, local
+        // A shift offered to me directly is shown once, in "Shifts offered to you".
+        return published.has(`${x.location_id}|${x.week_start}`) && fits(x) && !offeredIds.has(x.id) && !daysOff.some((o) => o.start_date <= day && day <= o.end_date);
+      }));
       setMyClaims((claims.data as { shift_id: string; status: string }[]) ?? []);
     } catch (e) {
       setError((e as Error).message);
     }
   }, [employments]);
 
-  useEffect(() => {
-    load();
-  }, [load]);
+  // Fresh data each time the tab is shown (tabs stay mounted).
+  useFocusEffect(
+    useCallback(() => {
+      load();
+    }, [load]),
+  );
 
   async function answerOffer(offerId: string, accept: boolean) {
     setBusy(offerId);
@@ -255,16 +268,18 @@ export default function ScheduleScreen() {
                   <Text style={styles.small}>{[l?.name, l?.address].filter(Boolean).join(" · ")}</Text>
                 </View>
                 <View style={styles.actions}>
-                  {s.response === "confirmed" ? (
+                  {Date.parse(s.starts_at) <= Date.now() ? (
+                    <Tag text={Date.parse(s.ends_at) <= Date.now() ? t.shiftDone : t.shiftNow} tone="ok" />
+                  ) : s.response === "confirmed" ? (
                     <Tag text={t.confirmed} tone="ok" />
                   ) : (
                     <Button variant="primary" title={t.iSawIt} busy={busy === s.id} onPress={() => acknowledge(s.id)} />
                   )}
                   {request ? (
                     <Tag text={t.swapStatus[request.status]} tone="warn" />
-                  ) : (
+                  ) : Date.parse(s.starts_at) > Date.now() ? (
                     <Button title={t.exchange} onPress={() => setSwapFor(s)} />
-                  )}
+                  ) : null}
                 </View>
               </View>
             );

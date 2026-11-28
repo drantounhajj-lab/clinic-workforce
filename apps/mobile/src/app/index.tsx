@@ -1,3 +1,4 @@
+import { useFocusEffect } from "expo-router";
 import NetInfo, { NetInfoStateType } from "@react-native-community/netinfo";
 import { enqueuePunch, flushQueue, isNetworkError, onQueueChange, type PunchKind, type QueuedPunch, readQueue } from "../punchQueue";
 import { parseQrPayload } from "@clinic-workforce/timeclock";
@@ -45,9 +46,12 @@ export default function ClockScreen() {
     setNextShift(((s.data as Shift[]) ?? [])[0] ?? null);
   }, [me, employments]);
 
-  useEffect(() => {
-    load();
-  }, [load]);
+  // Fresh data each time the tab is shown (tabs stay mounted).
+  useFocusEffect(
+    useCallback(() => {
+      load();
+    }, [load]),
+  );
 
   // Punches kept on the phone while offline: shown, and sent as soon as the connection returns.
   const flush = useCallback(async () => {

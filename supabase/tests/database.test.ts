@@ -699,6 +699,16 @@ describe("timesheets, requests, open shifts, cross-company view, notifications",
     expect(await db.rpc(zoe, "claim_open_shift", [open.id])).toMatchObject({ ok: true });
     expect(await db.rpc(yan, "claim_open_shift", [open.id])).toMatchObject({ ok: true });
     expect(await db.rpc(luc, "claim_open_shift", [open.id])).toMatchObject({ ok: false, reason: "not_assigned" });
+    // Not while on approved leave that day
+    const day = at(2, 13).slice(0, 10);
+    const [leave] = await db.admin<{ id: string }>(
+      "insert into public.time_off_requests (account_id, person_id, type, start_date, end_date, status) select account_id, id, 'sick', $2, $2, 'approved' from public.persons where id = $1 returning id",
+      [p.zoe, day],
+    );
+    await db.admin("delete from public.shift_claims where shift_id = $1 and employment_id in (select id from public.employments where person_id = $2)", [open.id, p.zoe]);
+    expect(await db.rpc(zoe, "claim_open_shift", [open.id])).toMatchObject({ ok: false, reason: "time_off" });
+    await db.admin("delete from public.time_off_requests where id = $1", [leave.id]);
+    expect(await db.rpc(zoe, "claim_open_shift", [open.id])).toMatchObject({ ok: true });
     const asked = await db.rpc<{ ok: boolean; notified: number }>(julie, "request_coverage", [open.id]);
     expect(asked.ok).toBe(true);
     expect(asked.notified).toBeGreaterThanOrEqual(2);
@@ -1114,6 +1124,22 @@ describe("phase 2: availability, leave, coverage, templates, acknowledgements", 
     expect((await notesFor(p[loser], "Quart déjà pourvu")).length).toBe(1);
     expect((await notesFor(p.mia, "Remplacement trouvé")).length).toBe(1);
     expect(await db.rpc(user(loser), "respond_to_offer", [offer.offer_id, true])).toMatchObject({ ok: false, reason: "taken" });
+  });
+
+  it("a partial-day leave frees only its hours: the person keeps the rest of the shift", async () => {
+    const day = await shiftAt(e.cal, W(), 1, "08:00", "17:00");
+    await db.admin("update public.shifts set unpaid_break_minutes = 30 where id = $1", [day]);
+    const [personal] = await db.as<{ id: string }>(cal, "select id from public.leave_types where name_fr = 'Personnel'");
+    const req = await db.rpc<{ ok: boolean; id: string }>(cal, "request_leave", [personal.id, dayOf(W(), 1), dayOf(W(), 1), "13:00", "17:00", null]);
+    const decided = await db.rpc<{ ok: boolean; released: string[] }>(mia, "decide_leave", [req.id, true, 4, null, true]);
+    expect(decided.ok).toBe(true);
+    expect(decided.released).toHaveLength(1);
+    expect(decided.released[0]).not.toBe(day);
+    const fmt = "to_char(starts_at at time zone 'America/Toronto', 'HH24:MI') || '-' || to_char(ends_at at time zone 'America/Toronto', 'HH24:MI')";
+    const [kept] = await db.admin<{ employment_id: string; hours: string; unpaid_break_minutes: number }>(`select employment_id, ${fmt} as hours, unpaid_break_minutes from public.shifts where id = $1`, [day]);
+    expect(kept).toEqual({ employment_id: e.cal, hours: "08:00-13:00", unpaid_break_minutes: 30 });
+    const [freed] = await db.admin<{ employment_id: string | null; hours: string; job_role_id: string }>(`select employment_id, ${fmt} as hours, job_role_id from public.shifts where id = $1`, [decided.released[0]]);
+    expect(freed).toEqual({ employment_id: null, hours: "13:00-17:00", job_role_id: r.asst });
   });
 
   it("an open shift assigned by the manager closes its offer and tells the people invited", async () => {

@@ -265,7 +265,9 @@ const en = {
   iCanTakeIt: "I can take it",
   claimSent: "You volunteered",
   withdraw: "Withdraw",
-  claimErrors: { not_open: "This shift is no longer available.", not_assigned: "You don't work at this clinic.", busy: "You already work at that time.", wrong_position: "This shift is for another position." } as Record<string, string>,
+  shiftNow: "In progress",
+  shiftDone: "Done",
+  claimErrors: { time_off: "You're on leave that day.", not_open: "This shift is no longer available.", not_assigned: "You don't work at this clinic.", busy: "You already work at that time.", wrong_position: "This shift is for another position." } as Record<string, string>,
   // Requests tab
   timeOffTab: "Time off",
   availabilityTab: "Availability",
@@ -562,7 +564,9 @@ const fr: typeof en = {
   iCanTakeIt: "Je peux le prendre",
   claimSent: "Vous êtes volontaire",
   withdraw: "Retirer",
-  claimErrors: { not_open: "Ce quart n'est plus disponible.", not_assigned: "Vous ne travaillez pas à cette clinique.", busy: "Vous travaillez déjà à ce moment-là.", wrong_position: "Ce quart est pour un autre poste." } as Record<string, string>,
+  shiftNow: "En cours",
+  shiftDone: "Terminé",
+  claimErrors: { time_off: "Vous êtes en congé ce jour-là.", not_open: "Ce quart n'est plus disponible.", not_assigned: "Vous ne travaillez pas à cette clinique.", busy: "Vous travaillez déjà à ce moment-là.", wrong_position: "Ce quart est pour un autre poste." } as Record<string, string>,
   // Onglet Demandes
   timeOffTab: "Congé",
   availabilityTab: "Disponibilités",

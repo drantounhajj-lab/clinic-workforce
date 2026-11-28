@@ -1,3 +1,4 @@
+import { useEscape } from "../useEscape";
 import {
   addDays,
   type EmploymentInput,
@@ -1005,6 +1006,7 @@ function ShiftDialog({
 
 /** Save this week (or several as a rotation) as a template, or put a template on coming weeks. */
 function TemplatesDialog({ locationId, week, onClose, onDone }: { locationId: string; week: string; onClose: () => void; onDone: (text: string) => Promise<void> }) {
+  useEscape(onClose);
   const { t, lang } = useSession();
   const [list, setList] = useState<ScheduleTemplate[]>([]);
   const [name, setName] = useState("");

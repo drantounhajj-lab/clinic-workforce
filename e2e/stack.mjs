@@ -138,7 +138,7 @@ function claimsOf(req) {
 
 const CORS = {
   "access-control-allow-origin": "*",
-  "access-control-allow-headers": "authorization, apikey, content-type, x-client-info, prefer, accept-profile, content-profile, range, range-unit, x-supabase-api-version, accept",
+  "access-control-allow-headers": "authorization, apikey, content-type, x-client-info, prefer, accept-profile, content-profile, range, range-unit, x-supabase-api-version, accept, x-upsert, cache-control, x-metadata, content-encoding",
   "access-control-allow-methods": "GET, POST, PATCH, PUT, DELETE, OPTIONS, HEAD",
   "access-control-expose-headers": "content-range, content-location, location, x-total-count",
 };
