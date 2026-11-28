@@ -1,8 +1,8 @@
 """Schedule: shifts, open shift, coverage rule, cross-company shift, time off, publish, replacement, copy week."""
 from playwright.sync_api import sync_playwright
-from helpers import APP, OUT, Watch, login, sql, session, rpc
+from helpers import APP, OUT, Watch, login, sql, session, rpc, wk
 
-NEXT_MON = "2026-11-23"
+NEXT_MON = wk("2026-11-23")
 gat = sql("select id from public.locations where name = 'Gatineau'")[0]["id"]
 ott = sql("select id from public.locations where name = 'Ottawa'")[0]["id"]
 co_on = sql("select id from public.companies where legal_name = 'Clinique Ottawa inc.'")[0]["id"]
@@ -15,11 +15,11 @@ if not sql("select 1 from public.employments where person_id = $1 and company_id
     sql("insert into public.employment_locations (account_id, employment_id, location_id) select account_id, $1, $2 from public.locations where id = $2", [e, ott])
     sql("insert into public.schedule_weeks (account_id, location_id, week_start) select account_id, $1, $2 from public.locations where id = $1 on conflict do nothing", [ott, NEXT_MON])
     sql("""insert into public.shifts (account_id, location_id, week_start, employment_id, starts_at, ends_at, unpaid_break_minutes)
-           select account_id, $1, $2, $3, '2026-11-23 17:10-05', '2026-11-23 21:00-05', 0 from public.locations where id = $1""", [ott, NEXT_MON, e])
+           select account_id, $1, $2, $3, $4::timestamptz, $5::timestamptz, 0 from public.locations where id = $1""", [ott, NEXT_MON, e, f"{NEXT_MON} 17:10-05", f"{NEXT_MON} 21:00-05"])
 
 # Marie has approved vacation on Wednesday (she asks from the app, a manager approves)
 m = session("marie@example.com")
-st, r = rpc(m["access_token"], "request_time_off", {"p_type": "vacation", "p_start": "2026-11-25", "p_end": "2026-11-25", "p_note": "Rendez-vous"})
+st, r = rpc(m["access_token"], "request_time_off", {"p_type": "vacation", "p_start": wk("2026-11-25"), "p_end": wk("2026-11-25"), "p_note": "Rendez-vous"})
 print("time off request:", st, r)
 t = session("tony@example.com")
 print("decide:", rpc(t["access_token"], "decide_time_off", {"p_id": r["id"], "p_approve": True, "p_paid_hours": 8}))
@@ -60,8 +60,8 @@ with sync_playwright() as p:
 
     add_shift("Marie Tremblay", NEXT_MON, "08:00", "12:00", "0")
     add_shift("Luc Martin", NEXT_MON, "09:00", "17:00")
-    add_shift("Marie Tremblay", "2026-11-25", "08:00", "16:00")
-    page.get_by_role("button", name=f"Ajouter un quart · Quart ouvert · 2026-11-24").click()
+    add_shift("Marie Tremblay", wk("2026-11-25"), "08:00", "16:00")
+    page.get_by_role("button", name=f"Ajouter un quart · Quart ouvert · {wk('2026-11-24')}").click()
     page.wait_for_selector("#s-start")
     page.fill("#s-start", "13:00")
     page.fill("#s-end", "17:00")

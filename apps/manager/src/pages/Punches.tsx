@@ -50,7 +50,7 @@ export function Punches() {
   const openIn = new Map<string, string>();
   for (const p of allPunches) {
     if (p.kind === "in") openIn.set(p.person_id, p.occurred_at);
-    else if (openIn.has(p.person_id)) {
+    else if (p.kind === "out" && openIn.has(p.person_id)) {
       const start = Date.parse(openIn.get(p.person_id)!);
       if (start >= dayStart && start < dayEnd) {
         worked.set(p.person_id, (worked.get(p.person_id) ?? 0) + (Date.parse(p.occurred_at) - start) / 60000);
@@ -114,7 +114,7 @@ export function Punches() {
                   <td className="mono">{time(p.occurred_at)}</td>
                   <td>{personName(data.persons.find((x) => x.id === p.person_id))}</td>
                   <td>
-                    <span className={`pill ${p.kind === "in" ? "ok" : "muted-pill"}`}>{p.kind === "in" ? t.in : t.out}</span>
+                    <span className={`pill ${p.kind === "in" ? "ok" : p.kind.startsWith("break") ? "warn" : "muted-pill"}`}>{t.punchKinds[p.kind]}</span>
                   </td>
                   <td className="small">{t.methods[p.method] ?? p.method}</td>
                   <td className="small mono">{p.distance_m != null ? `${p.distance_m} m` : "—"}</td>

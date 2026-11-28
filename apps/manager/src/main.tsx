@@ -9,14 +9,15 @@ import { Requests } from "./pages/Requests";
 import { Timesheets } from "./pages/Timesheets";
 import { Roles } from "./pages/Roles";
 import { Overview } from "./pages/Overview";
+import { Team } from "./pages/Team";
 import { Schedule } from "./pages/Schedule";
 import { Swaps } from "./pages/Swaps";
 import { personName, SessionProvider, useSession } from "./session";
 import { type Permission, supabase } from "./supabase";
 import "./styles.css";
 
-type Page = "schedule" | "overview" | "swaps" | "requests" | "timesheets" | "employees" | "roles" | "clinics" | "kiosks" | "punches";
-const PAGES: Page[] = ["schedule", "overview", "swaps", "requests", "timesheets", "employees", "roles", "clinics", "kiosks", "punches"];
+type Page = "schedule" | "overview" | "swaps" | "requests" | "timesheets" | "team" | "employees" | "roles" | "clinics" | "kiosks" | "punches";
+const PAGES: Page[] = ["schedule", "overview", "swaps", "requests", "timesheets", "team", "employees", "roles", "clinics", "kiosks", "punches"];
 
 function pageFromHash(): Page | null {
   const h = window.location.hash.replace("#", "") as Page;
@@ -156,6 +157,7 @@ function Shell() {
       <main>
         {page === "schedule" && <Schedule />}
         {page === "overview" && <Overview />}
+        {page === "team" && <Team />}
         {page === "swaps" && <Swaps onChange={countSwaps} />}
         {page === "requests" && <Requests onChange={countRequests} />}
         {page === "timesheets" && <Timesheets />}
@@ -179,6 +181,7 @@ function useShellState() {
     requests: has("schedule") || has("employees") || has("punches"),
     timesheets: has("punches"),
     employees: has("employees") || s.isOwner,
+    team: has("employees") || s.isOwner,
     roles: s.isFullManager,
     clinics: has("clinics") || has("schedule") || (s.data?.companies ?? []).some((c) => s.managesCompany(c.id)) || s.isOwner,
     kiosks: has("kiosks"),

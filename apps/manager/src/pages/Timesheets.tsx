@@ -324,7 +324,10 @@ export function Timesheets() {
                                 <td>{clinicName(e.locationId)}</td>
                                 <td className="mono">{time(e.inAt, e.locationId)}</td>
                                 <td className="mono">{time(e.outAt, e.locationId)}</td>
-                                <td className="num mono">{e.breakMinutes || ""}</td>
+                                <td className="num mono" title={e.breakSource === "punched" ? t.breakPunched : e.breakSource === "scheduled" ? t.breakPlanned : undefined}>
+                                  {e.breakMinutes || ""}
+                                  {e.breakSource === "punched" ? " ⏱" : ""}
+                                </td>
                                 <td className="num mono">{toHours(e.paidMinutes).toFixed(2)}</td>
                                 <td className="small">
                                   {e.issue && <strong className="warn-text">{t.entryIssues[e.issue]} </strong>}

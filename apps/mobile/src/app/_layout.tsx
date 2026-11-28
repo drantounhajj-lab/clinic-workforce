@@ -41,6 +41,8 @@ function ShiftSyncer() {
     const tapped = Notifications.addNotificationResponseReceivedListener((response) => {
       const type = (response.notification.request.content.data as { type?: string } | undefined)?.type;
       if (type === "time_off" || type === "availability" || type === "punch_correction") router.navigate("/requests");
+      else if (type === "document" || type === "course" || type === "survey" || type === "form") router.navigate("/team");
+      else if (type === "punch") router.navigate("/");
       else if (type) router.navigate("/schedule");
     });
     return () => tapped.remove();
@@ -92,6 +94,7 @@ function Gate() {
       <Tabs.Screen name="index" options={{ title: t.tabs.clock, tabBarIcon: ({ color }) => <Icon name="clock" color={color} /> }} />
       <Tabs.Screen name="schedule" options={{ title: t.tabs.schedule, tabBarIcon: ({ color }) => <Icon name="schedule" color={color} /> }} />
       <Tabs.Screen name="requests" options={{ title: t.tabs.requests, tabBarIcon: ({ color }) => <Icon name="requests" color={color} /> }} />
+      <Tabs.Screen name="team" options={{ title: t.tabs.team, tabBarIcon: ({ color }) => <Icon name="team" color={color} /> }} />
       <Tabs.Screen name="setup" options={{ title: t.tabs.setup, tabBarIcon: ({ color }) => <Icon name="setup" color={color} /> }} />
     </Tabs>
     </>

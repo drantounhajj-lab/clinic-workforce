@@ -10,6 +10,7 @@ import {
   zonedToUtc,
 } from "@clinic-workforce/rules";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { ImportSchedule } from "./ImportSchedule";
 import { formatDate, hours, type Lang, type Strings, friendly } from "../i18n";
 import { personName, useSession } from "../session";
 import {
@@ -87,6 +88,7 @@ export function Schedule() {
   const [ratios, setRatios] = useState<StaffingRatioRule[]>([]);
   const [offers, setOffers] = useState<Record<string, OfferInfo>>({});
   const [showTemplates, setShowTemplates] = useState(false);
+  const [showImport, setShowImport] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [toast, setToast] = useState("");
   const [error, setError] = useState("");
@@ -531,6 +533,9 @@ export function Schedule() {
           <button type="button" onClick={() => setShowTemplates(true)}>
             {t.templates}
           </button>
+          <button type="button" onClick={() => setShowImport(true)}>
+            {t.importSchedule}
+          </button>
           <button type="button" className="primary" onClick={publish}>
             {t.publish}
           </button>
@@ -658,6 +663,16 @@ export function Schedule() {
         />
       )}
 
+      {showImport && (
+        <ImportSchedule
+          locationId={location.id}
+          onClose={() => setShowImport(false)}
+          onDone={async (text) => {
+            setToast(text);
+            await load();
+          }}
+        />
+      )}
       {showTemplates && (
         <TemplatesDialog
           locationId={location.id}

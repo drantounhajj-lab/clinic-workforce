@@ -41,6 +41,7 @@ export interface Location {
   longitude: number | null;
   geofence_radius_m: number;
   early_punch_limit_min: number;
+  late_alert_minutes: number | null;
 }
 
 export interface LocationWifi {
@@ -202,7 +203,7 @@ export interface Punch {
   person_id: string;
   employment_id: string;
   location_id: string;
-  kind: "in" | "out";
+  kind: "in" | "out" | "break_start" | "break_end";
   method: "phone_geofence" | "rotating_qr" | "kiosk_pin" | "manual";
   occurred_at: string;
   distance_m: number | null;

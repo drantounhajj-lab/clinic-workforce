@@ -126,7 +126,7 @@ export interface Shift {
 export interface Punch {
   id: string;
   location_id: string;
-  kind: "in" | "out";
+  kind: "in" | "out" | "break_start" | "break_end";
   method: "phone_geofence" | "rotating_qr" | "kiosk_pin" | "manual";
   occurred_at: string;
   flags: string[];
@@ -135,7 +135,7 @@ export interface Punch {
 export interface PunchResult {
   accepted: boolean;
   reason?: string;
-  kind?: "in" | "out";
+  kind?: "in" | "out" | "break_start" | "break_end";
   occurred_at?: string;
   flags?: string[];
   distance_m?: number;

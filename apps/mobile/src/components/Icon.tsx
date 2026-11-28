@@ -1,7 +1,7 @@
 import type { ColorValue } from "react-native";
 import Svg, { Circle, Path, Rect } from "react-native-svg";
 
-export function Icon({ name, color, size = 22 }: { name: "clock" | "schedule" | "requests" | "setup"; color: ColorValue; size?: number }) {
+export function Icon({ name, color, size = 22 }: { name: "clock" | "schedule" | "requests" | "team" | "setup"; color: ColorValue; size?: number }) {
   const common = { stroke: color, strokeWidth: 2, fill: "none", strokeLinecap: "round" as const, strokeLinejoin: "round" as const };
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24">
@@ -21,6 +21,12 @@ export function Icon({ name, color, size = 22 }: { name: "clock" | "schedule" | 
         <>
           <Rect x={5} y={3.5} width={14} height={17} rx={2} {...common} />
           <Path d="M9 8h6M9 12h6M9 16h3" {...common} />
+        </>
+      )}
+      {name === "team" && (
+        <>
+          <Path d="M6 4h9l3 3v13H6z" {...common} />
+          <Path d="M15 4v3h3M9 12h6M9 16h6" {...common} />
         </>
       )}
       {name === "setup" && (

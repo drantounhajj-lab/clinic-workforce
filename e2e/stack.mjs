@@ -5,6 +5,8 @@
  *   node e2e/stack.mjs          → http://localhost:54321 (use it as the Supabase URL)
  *
  * Email codes: any email, code 123456. Test helpers: POST /__test/sql, POST /__test/session.
+ * Storage: upload, signed links, download and delete, checked against the real storage.objects
+ * rules as the signed-in user (files are kept in memory).
  * Nothing here talks to the live project.
  */
 import { spawn } from "node:child_process";
@@ -65,6 +67,8 @@ const rest = spawn(join(ROOT, "e2e/.bin/postgrest"), [], {
   },
   stdio: ["ignore", "inherit", "inherit"],
 });
+
+const pool = new pg.Pool({ host: "localhost", port: PG_PORT, user: "postgres", password: "postgres", database: "postgres", max: 4 });
 
 // ---------------------------------------------------------------- Auth stand-in
 
@@ -182,6 +186,111 @@ async function auth(req, res, path, query, raw) {
   return send(res, 404, { msg: `not mocked: ${req.method} ${path}` });
 }
 
+// ---------------------------------------------------------------- Storage stand-in
+
+const files = new Map(); // "bucket/path" -> { body, type }
+const signedLinks = new Map(); // token -> { key, exp }
+
+/** Runs one query as the caller (anon or authenticated), so the storage.objects rules apply. */
+async function asCaller(req, sql, params) {
+  const c = await pool.connect();
+  const claims = claimsOf(req);
+  try {
+    await c.query("begin");
+    await c.query("select set_config('request.jwt.claims', $1, true), set_config('role', $2, true)", [JSON.stringify(claims ?? { role: "anon" }), claims ? "authenticated" : "anon"]);
+    const r = await c.query(sql, params);
+    await c.query("commit");
+    return r;
+  } catch (e) {
+    await c.query("rollback").catch(() => {});
+    throw e;
+  } finally {
+    c.release();
+  }
+}
+
+function filePart(raw, type) {
+  const m = /boundary=(?:"([^"]+)"|([^;]+))/.exec(type ?? "");
+  if (!m) return { body: raw, type: type || "application/octet-stream" };
+  const boundary = Buffer.from(`--${m[1] ?? m[2]}`);
+  let pos = raw.indexOf(boundary);
+  while (pos !== -1) {
+    const start = pos + boundary.length + 2;
+    const next = raw.indexOf(boundary, start);
+    if (next === -1) break;
+    const part = raw.subarray(start, next - 2);
+    const sep = part.indexOf("\r\n\r\n");
+    const head = part.subarray(0, sep).toString();
+    if (/filename=/i.test(head)) return { body: part.subarray(sep + 4), type: /content-type:\s*([^\r\n]+)/i.exec(head)?.[1] ?? "application/octet-stream" };
+    pos = next;
+  }
+  return null;
+}
+
+const denied = (res, msg = "new row violates row-level security policy") => send(res, 400, { statusCode: "403", error: "Unauthorized", message: msg });
+const serveFile = (res, f) => {
+  res.writeHead(200, { ...CORS, "content-type": f.type, "content-length": String(f.body.length) });
+  res.end(f.body);
+};
+
+async function storage(req, res, path, query, raw) {
+  const seg = path.split("/").filter(Boolean).map(decodeURIComponent);
+  // POST /object/sign/<bucket>/<path>  → signed link, if the caller may read the file
+  if (req.method === "POST" && seg[0] === "object" && seg[1] === "sign") {
+    const [bucket, ...rest] = seg.slice(2);
+    const name = rest.join("/");
+    const { rows } = await asCaller(req, "select 1 from storage.objects where bucket_id = $1 and name = $2", [bucket, name]);
+    if (!rows.length || !files.has(`${bucket}/${name}`)) return send(res, 400, { statusCode: "404", error: "not_found", message: "Object not found" });
+    const token = randomUUID();
+    const { expiresIn } = JSON.parse(raw.toString() || "{}");
+    signedLinks.set(token, { key: `${bucket}/${name}`, exp: Date.now() + (Number(expiresIn) || 60) * 1000 });
+    return send(res, 200, { signedURL: `/object/sign/${bucket}/${name}?token=${token}` });
+  }
+  // GET /object/sign/<bucket>/<path>?token=  → the file, no sign-in needed
+  if (req.method === "GET" && seg[0] === "object" && seg[1] === "sign") {
+    const link = signedLinks.get(query.get("token") ?? "");
+    const key = seg.slice(2).join("/");
+    if (!link || link.key !== key || link.exp < Date.now()) return send(res, 400, { statusCode: "400", error: "InvalidJWT", message: "invalid signature" });
+    return serveFile(res, files.get(key));
+  }
+  // POST /object/<bucket>/<path>  → upload
+  if (req.method === "POST" && seg[0] === "object") {
+    const [bucket, ...rest] = seg.slice(1);
+    const name = rest.join("/");
+    const file = filePart(raw, req.headers["content-type"]);
+    if (!file) return send(res, 400, { statusCode: "400", error: "invalid", message: "no file" });
+    const { rows: b } = await db.query("select file_size_limit from storage.buckets where id = $1", [bucket]);
+    if (!b.length) return send(res, 400, { statusCode: "404", error: "Bucket not found", message: "Bucket not found" });
+    if (b[0].file_size_limit && file.body.length > Number(b[0].file_size_limit)) return send(res, 400, { statusCode: "413", error: "Payload too large", message: "The object exceeded the maximum allowed size" });
+    const { rows: dup } = await db.query("select 1 from storage.objects where bucket_id = $1 and name = $2", [bucket, name]);
+    if (dup.length) return send(res, 400, { statusCode: "409", error: "Duplicate", message: "The resource already exists" });
+    const id = randomUUID();
+    try {
+      await asCaller(req, "insert into storage.objects (id, bucket_id, name, owner, metadata) values ($1, $2, $3, auth.uid(), $4)", [id, bucket, name, { size: file.body.length, mimetype: file.type }]);
+    } catch (e) {
+      return denied(res, e.message);
+    }
+    files.set(`${bucket}/${name}`, file);
+    return send(res, 200, { Id: id, Key: `${bucket}/${name}` });
+  }
+  // GET /object/[authenticated/]<bucket>/<path>  → download as the caller
+  if (req.method === "GET" && seg[0] === "object") {
+    const [bucket, ...rest] = seg[1] === "authenticated" ? seg.slice(2) : seg.slice(1);
+    const name = rest.join("/");
+    const { rows } = await asCaller(req, "select 1 from storage.objects where bucket_id = $1 and name = $2", [bucket, name]);
+    if (!rows.length || !files.has(`${bucket}/${name}`)) return send(res, 400, { statusCode: "404", error: "not_found", message: "Object not found" });
+    return serveFile(res, files.get(`${bucket}/${name}`));
+  }
+  // DELETE /object/<bucket>  { prefixes }
+  if (req.method === "DELETE" && seg[0] === "object" && seg.length === 2) {
+    const { prefixes } = JSON.parse(raw.toString() || "{}");
+    const { rows } = await asCaller(req, "delete from storage.objects where bucket_id = $1 and name = any($2) returning name", [seg[1], prefixes ?? []]);
+    rows.forEach((r) => files.delete(`${seg[1]}/${r.name}`));
+    return send(res, 200, rows.map((r) => ({ name: r.name, bucket_id: seg[1] })));
+  }
+  return send(res, 404, { msg: `not mocked: ${req.method} ${path}` });
+}
+
 http
   .createServer(async (req, res) => {
     try {
@@ -189,6 +298,7 @@ http
       if (req.method === "OPTIONS") return send(res, 204);
       const raw = await readBody(req);
       if (url.pathname.startsWith("/auth/v1")) return await auth(req, res, url.pathname.slice(8), url.searchParams, raw);
+      if (url.pathname.startsWith("/storage/v1")) return await storage(req, res, url.pathname.slice(11), url.searchParams, raw);
       if (url.pathname === "/__test/sql") {
         const { sql, params } = JSON.parse(raw.toString());
         const { rows } = await db.query(sql, params ?? []);
@@ -231,6 +341,7 @@ http
 
 const stop = async () => {
   rest.kill();
+  await pool.end().catch(() => {});
   await db.end().catch(() => {});
   await server.stop().catch(() => {});
   process.exit(0);

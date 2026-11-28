@@ -54,7 +54,7 @@ await check("set_my_locale", sb.rpc("set_my_locale", { p_locale: "fr-CA" }));
 await check("register_push_token", sb.rpc("register_push_token", { p_token: "ExponentPushToken[marie1234567890]", p_platform: "ios" }));
 await check("punch_with_location (far away, refused expected)", sb.rpc("punch_with_location", { p_location_id: locIds[0], p_latitude: 45.0, p_longitude: -75.0, p_accuracy_m: 10, p_wifi_bssid: null, p_mocked: false }), false);
 await check("punch_with_location (at clinic)", sb.rpc("punch_with_location", { p_location_id: locIds[0], p_latitude: 45.4765, p_longitude: -75.7013, p_accuracy_m: 10, p_wifi_bssid: null, p_mocked: false }));
-await check("request_time_off partial (old app versions)", sb.rpc("request_time_off", { p_type: "personal", p_start: "2026-12-02", p_end: "2026-12-02", p_start_time: "09:00", p_end_time: "11:00", p_note: null }));
+await check("request_time_off partial (old app versions)", sb.rpc("request_time_off", { p_type: "personal", p_start: "2026-12-10", p_end: "2026-12-10", p_start_time: "09:00", p_end_time: "11:00", p_note: null }));
 const leaveTypes = await check("leave types", sb.from("leave_types").select("id, name_fr, name_en, category").eq("active", true).order("sort"));
 await check("request_leave with private reason", sb.rpc("request_leave", { p_leave_type_id: leaveTypes[0].id, p_start: "2026-12-14", p_end: "2026-12-18", p_start_time: null, p_end_time: null, p_reason: "Voyage" }));
 await check("my reasons", sb.from("time_off_reasons").select("request_id, reason"));
@@ -77,6 +77,22 @@ if (future) {
 if (open?.length) await check("claim_open_shift", sb.rpc("claim_open_shift", { p_shift_id: open[0].id }), false);
 await check("unregister_push_token", sb.rpc("unregister_push_token", { p_token: "ExponentPushToken[marie1234567890]" }));
 
+// Docs tab (policies, forms, training, surveys) and break punches
+await check("my_punch_state", sb.rpc("my_punch_state"));
+const docs = await check("my_documents", sb.rpc("my_documents"));
+await check("forms (phone query)", sb.from("form_templates").select("id, title, description, fields, location_ids").eq("active", true).order("title"));
+await check("my_surveys", sb.rpc("my_surveys"));
+await check("my_courses", sb.rpc("my_courses"));
+if (docs?.length) {
+  const opened = await check("open_document", sb.rpc("open_document", { p_document_id: docs[0].id, p_platform: "ios" }));
+  const link = await check("signed link (as the phone asks)", sb.storage.from("workforce").createSignedUrl(opened.path, 600, { download: false }));
+  const file = link ? await fetch(link.signedUrl) : null;
+  if (!file?.ok) problems.push("policy file didn't download from the signed link");
+  else console.log(`  ✓ policy file downloaded (${(await file.arrayBuffer()).byteLength} bytes)`);
+} else problems.push("no policy for Marie (run manager_nov28.py first)");
+const photoPath = `${me.account_id}/forms/${me.id}/phone-${Date.now()}.jpg`;
+await check("photo upload from the phone (ArrayBuffer)", sb.storage.from("workforce").upload(photoPath, new Uint8Array([255, 216, 255, 224, 1, 2, 3]).buffer, { contentType: "image/jpeg" }));
+
 // ---- Tony on the phone (manager tools)
 console.log("Tony (manager tools)");
 const t = await client("tony@example.com");
@@ -93,6 +109,7 @@ await check("kiosk_me before", k.rpc("kiosk_me"), false);
 await check("kiosk_approve_pairing (manager)", t.rpc("kiosk_approve_pairing", { p_code: pair.code, p_location_id: locIds[0], p_name: "iPad accueil" }));
 await check("kiosk_me after", k.rpc("kiosk_me"));
 const code = await check("kiosk_current_code", k.rpc("kiosk_current_code", { p_location_id: locIds[0] }));
+await check("kiosk_identify (Marie's PIN: choices)", k.rpc("kiosk_identify", { p_pin: "4827" }));
 await check("kiosk_punch wrong PIN", k.rpc("kiosk_punch", { p_pin: "0000" }), false);
 await check("kiosk_punch Marie's PIN", k.rpc("kiosk_punch", { p_pin: "4827" }));
 await check("punch_with_qr (Marie)", sb.rpc("punch_with_qr", { p_location_id: locIds[0], p_code: code.code }));

@@ -1,4 +1,5 @@
 import NetInfo, { NetInfoStateType } from "@react-native-community/netinfo";
+import { enqueuePunch, flushQueue, isNetworkError, onQueueChange, type PunchKind, type QueuedPunch, readQueue } from "../punchQueue";
 import { parseQrPayload } from "@clinic-workforce/timeclock";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import * as Haptics from "expo-haptics";
@@ -28,6 +29,8 @@ export default function ClockScreen() {
   const [scanning, setScanning] = useState(false);
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const handled = useRef(false);
+  const [queued, setQueued] = useState<QueuedPunch[]>([]);
+  const [action, setAction] = useState<PunchKind | null>(null);
 
   const load = useCallback(async () => {
     if (!me) return;
@@ -46,7 +49,34 @@ export default function ClockScreen() {
     load();
   }, [load]);
 
-  const clockedIn = punches[0]?.kind === "in";
+  // Punches kept on the phone while offline: shown, and sent as soon as the connection returns.
+  const flush = useCallback(async () => {
+    const r = await flushQueue();
+    if (r.sent || r.refused.length) {
+      const lines = r.refused.map((x) => `${t.punchKinds[x.punch.kind]} ${fmtTime(x.punch.occurredAt)} · ${x.punch.locationName} : ${reasonText(t, x.reason, {})}`);
+      setOutcome({ ok: r.refused.length === 0, title: t.queuedSent(r.sent), lines });
+      load();
+    }
+  }, [load, t]);
+  useEffect(() => {
+    readQueue().then(setQueued);
+    const offQueue = onQueueChange(() => readQueue().then(setQueued));
+    const offNet = NetInfo.addEventListener((s) => {
+      if (s.isConnected) flush();
+    });
+    flush();
+    return () => {
+      offQueue();
+      offNet();
+    };
+  }, [flush]);
+
+  // Where I stand, counting punches still waiting on the phone.
+  const lastKind: string | undefined = queued.length ? queued[queued.length - 1].kind : punches[0]?.kind;
+  const state: "off" | "working" | "on_break" = lastKind === "in" || lastKind === "break_end" ? "working" : lastKind === "break_start" ? "on_break" : "off";
+  const options: PunchKind[] = state === "working" ? ["out", "break_start"] : state === "on_break" ? ["break_end", "out"] : ["in"];
+  const chosen: PunchKind = action && options.includes(action) ? action : options[0];
+  const clockedIn = state !== "off";
 
   function report(r: PunchResult | null, error: string | null, punchClinicName: string, extra: string[] = []) {
     if (error || !r) {
@@ -59,6 +89,7 @@ export default function ClockScreen() {
       if (r.distance_m != null && !(r.flags ?? []).includes("outside_geofence_wifi_ok")) lines.unshift(t.distanceOk(r.distance_m, r.radius_m ?? 0));
       lines.push(...(r.flags ?? []).map((f) => t.flags[f]).filter(Boolean));
       setOutcome({ ok: true, title: t.accepted(r.kind ?? "in", fmtTime(r.occurred_at ?? new Date(), clinic?.timezone), punchClinicName), lines });
+      setAction(null);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
       load();
     } else {
@@ -77,10 +108,6 @@ export default function ClockScreen() {
     setOutcome(null);
     try {
       const net = await NetInfo.fetch();
-      if (net.isConnected === false) {
-        setOutcome({ ok: false, title: t.offline, lines: [] });
-        return;
-      }
       const permission = await Location.requestForegroundPermissionsAsync();
       if (permission.status !== "granted") {
         setOutcome({ ok: false, title: t.locationDenied, lines: [] });
@@ -88,14 +115,44 @@ export default function ClockScreen() {
       }
       const [position, net2] = await Promise.all([Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High }), NetInfo.fetch()]);
       const wifi = net2.type === NetInfoStateType.wifi ? net2.details : null;
+      if (position.mocked === true) {
+        report({ accepted: false, reason: "mock_location" } as PunchResult, null, clinic.name);
+        return;
+      }
+      const saveForLater = async () => {
+        await enqueuePunch({
+          locationId: clinic.id,
+          locationName: clinic.name,
+          kind: chosen,
+          occurredAt: new Date().toISOString(),
+          method: "location",
+          latitude: position.coords.latitude,
+          longitude: position.coords.longitude,
+          accuracy: position.coords.accuracy ?? null,
+          wifiBssid: wifi?.bssid ?? null,
+        });
+        setAction(null);
+        setOutcome({ ok: true, title: t.queuedSaved, lines: [] });
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => undefined);
+      };
+      if (net.isConnected === false || net2.isConnected === false) {
+        await saveForLater();
+        return;
+      }
+      await flush(); // anything still waiting goes first
       const { data, error } = await supabase.rpc("punch_with_location", {
         p_location_id: clinic.id,
         p_latitude: position.coords.latitude,
         p_longitude: position.coords.longitude,
         p_accuracy_m: position.coords.accuracy ?? null,
         p_wifi_bssid: wifi?.bssid ?? null,
-        p_mocked: position.mocked === true,
+        p_mocked: false,
+        p_kind: chosen,
       });
+      if (error && isNetworkError(error.message)) {
+        await saveForLater();
+        return;
+      }
       report(data as PunchResult | null, error?.message ?? null, clinic.name, wifi?.ssid ? [`Wi-Fi : ${wifi.ssid}`] : []);
     } catch {
       setOutcome({ ok: false, title: t.reasons.no_position as string, lines: [] });
@@ -132,7 +189,17 @@ export default function ClockScreen() {
       return;
     }
     setBusy(true);
-    const { data, error } = await supabase.rpc("punch_with_qr", { p_location_id: payload.locationId, p_code: payload.code });
+    const net = await NetInfo.fetch();
+    const keep = async () => {
+      await enqueuePunch({ locationId: target.id, locationName: target.name, kind: chosen, occurredAt: new Date().toISOString(), method: "qr", code: payload.code });
+      setBusy(false);
+      setAction(null);
+      setOutcome({ ok: true, title: t.queuedSaved, lines: [] });
+    };
+    if (net.isConnected === false) return keep();
+    await flush();
+    const { data, error } = await supabase.rpc("punch_with_qr", { p_location_id: payload.locationId, p_code: payload.code, p_kind: chosen });
+    if (error && isNetworkError(error.message)) return keep();
     setBusy(false);
     report(data as PunchResult | null, error?.message ?? null, target.name, (data as PunchResult | null)?.accepted ? [t.qrOk] : []);
   }
@@ -169,9 +236,15 @@ export default function ClockScreen() {
 
       <Card>
         <Text style={styles.action}>
-          {clockedIn ? t.clockOut : t.clockIn}
+          {t.punchActions[chosen]}
           {clinic ? ` · ${clinic.name}` : ""}
         </Text>
+        {state !== "off" && punches[0] && !queued.length && (
+          <Muted small>{(state === "on_break" ? t.onBreakSince : t.workingSince)(fmtTime(punches[0].occurred_at))}</Muted>
+        )}
+        {options.length > 1 && (
+          <Segmented options={options.map((k) => ({ value: k, label: t.punchKinds[k] }))} value={chosen} onChange={(v) => setAction(v as PunchKind)} />
+        )}
         <Button big variant={clockedIn ? "dark" : "primary"} title={busy ? t.checking : t.byLocation} busy={busy} onPress={punchByLocation} />
         <Button title={t.byQr} onPress={startScan} />
         {outcome && <Result ok={outcome.ok} title={outcome.title} lines={outcome.lines} />}
@@ -179,12 +252,21 @@ export default function ClockScreen() {
 
       <Card>
         <Label>{t.punches}</Label>
-        {punches.length === 0 ? (
+        {queued.map((q) => (
+          <View key={q.id} style={styles.punchRow}>
+            <Tag text={t.punchKinds[q.kind]} tone="warn" />
+            <Text style={styles.body}>{fmtTime(q.occurredAt)}</Text>
+            <Text style={styles.small}>
+              {q.locationName} · {t.waitingToSend}
+            </Text>
+          </View>
+        ))}
+        {punches.length === 0 && queued.length === 0 ? (
           <Muted>{t.noPunches}</Muted>
         ) : (
           punches.map((p) => (
             <View key={p.id} style={styles.punchRow}>
-              <Tag text={p.kind === "in" ? t.in : t.out} tone={p.kind === "in" ? "accent" : "ink"} />
+              <Tag text={t.punchKinds[p.kind] ?? p.kind} tone={p.kind === "in" ? "accent" : p.kind.startsWith("break") ? "warn" : "ink"} />
               <Text style={styles.body}>{fmtTime(p.occurred_at)}</Text>
               <Text style={styles.small}>
                 {fmtDay(p.occurred_at, lang, undefined, false)} · {nameOf(p.location_id)} · {t.methodNames[p.method]}

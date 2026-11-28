@@ -1,7 +1,7 @@
 """Timesheets (approve, add a missing punch, Excel export), requests, exchanges, other pages, other roles."""
 import openpyxl
 from playwright.sync_api import sync_playwright
-from helpers import APP, OUT, Watch, login, sql, session, rpc, rest
+from helpers import APP, OUT, Watch, login, sql, session, rpc, rest, wk
 
 gat = sql("select id from public.locations where name = 'Gatineau'")[0]["id"]
 ott = sql("select id from public.locations where name = 'Ottawa'")[0]["id"]
@@ -24,7 +24,7 @@ for first, days, start, end in [("Marie", ["16", "17", "18", "19"], "08:00", "16
 luc = session("luc@example.com")["access_token"]
 marie = session("marie@example.com")
 omar = session("omar@example.com")["access_token"]
-print("time off:", rpc(luc, "request_time_off", {"p_type": "sick", "p_start": "2026-11-26", "p_end": "2026-11-27", "p_note": "Grippe"}))
+print("time off:", rpc(luc, "request_time_off", {"p_type": "sick", "p_start": wk("2026-11-26"), "p_end": wk("2026-11-27"), "p_note": "Grippe"}))
 marie_id = sql("select id from public.persons where first_name = 'Marie'")[0]["id"]
 print("availability:", rest(marie["access_token"], "POST", "/availability_rules", [
     {"person_id": marie_id, "weekday": 0, "start_time": "08:00", "end_time": "16:00"},
@@ -32,7 +32,7 @@ print("availability:", rest(marie["access_token"], "POST", "/availability_rules"
 print("missed punch:", rpc(omar, "request_punch_correction", {"p_location_id": ott, "p_kind": "in", "p_occurred_at": "2026-11-20T13:00:00Z", "p_reason": "Téléphone mort"}))
 
 # Exchange: Marie (receptionist) can't give her shift to Luc (podiatrist); she gives it to Coco, who accepts
-mon = sql("select s.id from public.shifts s join public.employments e on e.id = s.employment_id join public.persons p on p.id = e.person_id where p.first_name='Marie' and s.starts_at = '2026-11-23 08:00-05'")[0]["id"]
+mon = sql("select s.id from public.shifts s join public.employments e on e.id = s.employment_id join public.persons p on p.id = e.person_id where p.first_name='Marie' and s.starts_at = $1::timestamptz", [f"{wk('2026-11-23')} 08:00-05"])[0]["id"]
 print("swap to Luc (refused expected):", rpc(marie["access_token"], "request_shift_swap", {"p_shift_id": mon, "p_target_employment_id": emp("Luc", gat)["id"]}))
 print("colleagues offered:", [c["first_name"] for c in rpc(marie["access_token"], "swap_candidates", {"p_shift_id": mon})[1]["colleagues"]])
 sw = rpc(marie["access_token"], "request_shift_swap", {"p_shift_id": mon, "p_target_employment_id": emp("Coco", gat)["id"]})

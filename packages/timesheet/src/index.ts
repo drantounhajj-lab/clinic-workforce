@@ -53,7 +53,7 @@ export interface TsPunch {
   personId: string;
   employmentId: string;
   locationId: string;
-  kind: "in" | "out";
+  kind: "in" | "out" | "break_start" | "break_end";
   occurredAt: Date;
   method: string;
   flags: string[];
@@ -91,6 +91,8 @@ export interface WorkEntry {
   /** Elapsed minutes between in and out (0 when one is missing) */
   minutes: number;
   breakMinutes: number;
+  /** Where the break comes from: punched by the employee, or the shift's planned break. */
+  breakSource: "punched" | "scheduled" | null;
   paidMinutes: number;
   shiftId: string | null;
   /** Punch methods/flags worth showing (manual, correction, outside geofence…) */
@@ -173,6 +175,10 @@ export function buildTimesheets(input: TimesheetInput): TimesheetRow[] {
     const sorted = [...list].sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime());
     const entries: WorkEntry[] = [];
     let open: TsPunch | null = null;
+    // Breaks punched during the open work period
+    let breakStart: Date | null = null;
+    let punchedBreak = 0;
+    const punchedBreaks = new Map<WorkEntry, number>();
     const make = (inP: TsPunch | null, outP: TsPunch | null): WorkEntry => {
       const ref = inP ?? outP!;
       const l = loc.get(ref.locationId);
@@ -189,6 +195,7 @@ export function buildTimesheets(input: TimesheetInput): TimesheetRow[] {
         outPunchId: outP?.id ?? null,
         minutes,
         breakMinutes: 0,
+        breakSource: null,
         paidMinutes: minutes,
         shiftId: null,
         notes,
@@ -196,15 +203,29 @@ export function buildTimesheets(input: TimesheetInput): TimesheetRow[] {
       };
     };
     for (const p of sorted) {
+      if (p.kind === "break_start") {
+        if (open && !breakStart) breakStart = p.occurredAt;
+        continue;
+      }
+      if (p.kind === "break_end") {
+        if (open && breakStart) punchedBreak += Math.round((p.occurredAt.getTime() - breakStart.getTime()) / 60000);
+        breakStart = null;
+        continue;
+      }
       if (p.kind === "in") {
         if (open) entries.push({ ...make(open, null), issue: "missing_out" });
         open = p;
       } else if (open) {
-        entries.push(make(open, p));
+        if (breakStart) punchedBreak += Math.round((p.occurredAt.getTime() - breakStart.getTime()) / 60000);
+        const entry = make(open, p);
+        if (punchedBreak > 0) punchedBreaks.set(entry, punchedBreak);
+        entries.push(entry);
         open = null;
       } else {
         entries.push({ ...make(null, p), issue: "missing_in" });
       }
+      breakStart = null;
+      punchedBreak = 0;
     }
     if (open) {
       const still = input.now.getTime() - open.occurredAt.getTime() < maxMinutes * 60000;
@@ -226,15 +247,19 @@ export function buildTimesheets(input: TimesheetInput): TimesheetRow[] {
             bestOverlap = overlap;
           }
         }
-        if (best) {
-          e.shiftId = best.id;
-          if (!usedBreaks.has(best.id) && best.unpaidBreakMinutes > 0 && e.minutes > best.unpaidBreakMinutes) {
-            e.breakMinutes = best.unpaidBreakMinutes;
-            usedBreaks.add(best.id);
-          }
-        } else if (!e.notes.includes("no_shift")) {
-          e.notes.push("no_shift");
+        const punched = punchedBreaks.get(e) ?? 0;
+        if (best) e.shiftId = best.id;
+        if (punched > 0) {
+          // Real breaks replace the planned one
+          e.breakMinutes = Math.min(punched, e.minutes);
+          e.breakSource = "punched";
+          if (best) usedBreaks.add(best.id);
+        } else if (best && !usedBreaks.has(best.id) && best.unpaidBreakMinutes > 0 && e.minutes > best.unpaidBreakMinutes) {
+          e.breakMinutes = best.unpaidBreakMinutes;
+          e.breakSource = "scheduled";
+          usedBreaks.add(best.id);
         }
+        if (!best && !e.notes.includes("no_shift")) e.notes.push("no_shift");
         e.paidMinutes = Math.max(0, e.minutes - e.breakMinutes);
       }
       rowFor(personId, companyId).entries.push(e);

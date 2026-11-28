@@ -48,6 +48,13 @@
     "plugins": [
       "expo-router",
       [
+        "expo-image-picker",
+        {
+          "photosPermission": "Choose a photo to attach to a form (for example a sterilization report).",
+          "cameraPermission": "Take a photo to attach to a form (for example a sterilization report)."
+        }
+      ],
+      [
         "expo-location",
         {
           "locationWhenInUsePermission": "Your location is checked only when you punch in or out, to confirm you are at the clinic."

@@ -1,8 +1,8 @@
 """Replacement finder, publish, open-shift volunteer, copy week twice."""
 from playwright.sync_api import sync_playwright
-from helpers import APP, OUT, Watch, login, sql, session, rpc
+from helpers import APP, OUT, Watch, login, sql, session, rpc, wk
 
-NEXT_MON = "2026-11-23"
+NEXT_MON = wk("2026-11-23")
 gat = sql("select id from public.locations where name = 'Gatineau'")[0]["id"]
 
 with sync_playwright() as p:
@@ -67,7 +67,7 @@ with sync_playwright() as p:
     page.wait_for_timeout(1500)
     page.get_by_role("button", name="Copier la semaine précédente").click()
     page.wait_for_timeout(1500)
-    print("copied:", sql("select count(*) from public.shifts where location_id = $1 and week_start = '2026-11-30'", [gat]))
+    print("copied:", sql("select count(*) from public.shifts where location_id = $1 and week_start = $2", [gat, wk('2026-11-30')]))
     page.screenshot(path=f"{OUT}/14-copied.png", full_page=True)
     w.report()
     b.close()

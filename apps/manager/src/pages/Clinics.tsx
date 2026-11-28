@@ -15,6 +15,8 @@ interface ClinicForm {
   longitude: string;
   geofence_radius_m: number;
   early_punch_limit_min: number;
+  /** Empty = no late alerts */
+  late_alert_minutes: string;
 }
 
 const emptyForm = (companyId: string): ClinicForm => ({
@@ -26,6 +28,7 @@ const emptyForm = (companyId: string): ClinicForm => ({
   longitude: "",
   geofence_radius_m: 150,
   early_punch_limit_min: 15,
+  late_alert_minutes: "10",
 });
 
 export function Clinics() {
@@ -72,6 +75,7 @@ export function Clinics() {
       longitude: parseCoord(f.longitude),
       geofence_radius_m: f.geofence_radius_m,
       early_punch_limit_min: f.early_punch_limit_min,
+      late_alert_minutes: f.late_alert_minutes.trim() ? Math.min(240, Math.max(1, Math.round(Number(f.late_alert_minutes)))) : null,
     };
     await run(async () => {
       if (id) must(await supabase.from("locations").update(row).eq("id", id));
@@ -90,6 +94,7 @@ export function Clinics() {
     longitude: l.longitude?.toString() ?? "",
     geofence_radius_m: l.geofence_radius_m,
     early_punch_limit_min: l.early_punch_limit_min,
+    late_alert_minutes: l.late_alert_minutes == null ? "" : String(l.late_alert_minutes),
   });
 
   return (
@@ -210,6 +215,10 @@ export function Clinics() {
                 <div>
                   <dt>{t.earlyLimit}</dt>
                   <dd>{l.early_punch_limit_min} min</dd>
+                </div>
+                <div>
+                  <dt>{t.lateAlert}</dt>
+                  <dd>{l.late_alert_minutes == null ? "—" : `${l.late_alert_minutes} min`}</dd>
                 </div>
               </dl>
               <CoverageRules locationId={l.id} />
@@ -368,6 +377,11 @@ companies: Company[];
         <label className="field" htmlFor="c-early">
           <span>{t.earlyLimit}</span>
           <input id="c-early" type="number" min={0} max={240} value={f.early_punch_limit_min} onChange={(e) => set({ ...f, early_punch_limit_min: Number(e.target.value) })} />
+        </label>
+        <label className="field" htmlFor="c-late">
+          <span>{t.lateAlert}</span>
+          <input id="c-late" type="number" min={1} max={240} value={f.late_alert_minutes} onChange={(e) => set({ ...f, late_alert_minutes: e.target.value })} />
+          <span className="muted small">{t.lateAlertHint}</span>
         </label>
       </div>
       <div className="stack">

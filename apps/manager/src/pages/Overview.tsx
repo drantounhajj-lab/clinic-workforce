@@ -4,6 +4,18 @@ import { formatDate, friendly } from "../i18n";
 import { personName, useSession } from "../session";
 import { must, type ScheduleWeek, type Shift, supabase } from "../supabase";
 
+interface Attendance {
+  shift_id: string;
+  location_id: string;
+  location_name: string;
+  person_id: string;
+  starts_at: string;
+  ends_at: string;
+  in_at: string | null;
+  out_at: string | null;
+  status: "expected" | "working" | "on_break" | "late" | "no_show" | "done" | "time_off";
+}
+
 interface Unacknowledged {
   id: string;
   location_id: string;
@@ -22,6 +34,7 @@ export function Overview() {
   const [shifts, setShifts] = useState<Shift[]>([]);
   const [weeks, setWeeks] = useState<ScheduleWeek[]>([]);
   const [pending, setPending] = useState<Unacknowledged[]>([]);
+  const [today, setToday] = useState<Attendance[]>([]);
   const [filter, setFilter] = useState({ clinic: "", person: "", position: "", employer: "" });
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -33,11 +46,13 @@ export function Overview() {
       if (!ids.length) return;
       const from = `${addDays(week, -1)}T00:00:00Z`;
       const to = `${addDays(week, 8)}T00:00:00Z`;
-      const [sh, wk, un] = await Promise.all([
+      const [sh, wk, un, att] = await Promise.all([
         supabase.from("shifts").select("*").in("location_id", ids).gte("starts_at", from).lt("starts_at", to).order("starts_at"),
         supabase.from("schedule_weeks").select("*").in("location_id", ids).eq("week_start", week),
         supabase.rpc("unacknowledged_shifts"),
+        supabase.rpc("attendance_today"),
       ]);
+      setToday((att.data as Attendance[]) ?? []);
       setShifts((must(sh) as Shift[]).filter((s) => s.week_start === week));
       setWeeks(must(wk) as ScheduleWeek[]);
       if (un.error) throw un.error;
@@ -50,6 +65,8 @@ export function Overview() {
 
   useEffect(() => {
     load();
+    const timer = setInterval(load, 60_000); // live: refresh every minute
+    return () => clearInterval(timer);
   }, [load]);
 
   const view = useMemo(() => {
@@ -172,6 +189,45 @@ export function Overview() {
       </section>
 
       {error && <p className="error">{error}</p>}
+
+      <section className="card stack">
+        <h2>{t.todayTitle}</h2>
+        {today.length === 0 ? (
+          <p className="muted small">{t.nobodyToday}</p>
+        ) : (
+          <>
+            <div className="row wrap small">
+              {(["working", "on_break", "late", "no_show", "expected", "done", "time_off"] as const).map((st) => {
+                const n = today.filter((a) => a.status === st).length;
+                return n ? (
+                  <span key={st} className={`pill ${st === "late" || st === "no_show" ? "warn" : st === "working" ? "ok" : ""}`}>
+                    {t.attendanceStatus[st]} : {n}
+                  </span>
+                ) : null;
+              })}
+            </div>
+            <table className="table">
+              <tbody>
+                {today
+                  .filter((a) => !filter.clinic || a.location_id === filter.clinic)
+                  .map((a) => (
+                    <tr key={a.shift_id} className={a.status === "late" || a.status === "no_show" ? "warn-row" : ""}>
+                      <td>{personName(data.persons.find((x) => x.id === a.person_id))}</td>
+                      <td className="small">
+                        {hm(a.starts_at, a.location_id)}–{hm(a.ends_at, a.location_id)} · {a.location_name}
+                      </td>
+                      <td className="small">
+                        {t.attendanceStatus[a.status]}
+                        {a.in_at ? ` · ${t.punchKinds.in.toLowerCase()} ${hm(a.in_at, a.location_id)}` : ""}
+                        {a.out_at ? ` · ${t.punchKinds.out.toLowerCase()} ${hm(a.out_at, a.location_id)}` : ""}
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </>
+        )}
+      </section>
 
       <section className="card grid-card">
         <div className="grid-wrap">

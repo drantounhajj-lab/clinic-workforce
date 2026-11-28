@@ -65,6 +65,9 @@ function Station() {
   const [pin, setPin] = useState("");
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  // After the PIN, when there's a choice (break or leave): who, the PIN and the choices
+  const [choice, setChoice] = useState<{ pin: string; name: string; options: string[] } | null>(null);
+  const choiceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { width } = useWindowDimensions();
   const clearTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -90,17 +93,42 @@ function Station() {
     clearTimer.current = setTimeout(() => setMessage(null), 6000);
   }
 
-  async function submit(value: string) {
+  async function punch(value: string, kind: string | null) {
     setBusy(true);
-    const { data, error } = await supabase.rpc("kiosk_punch", { p_pin: value });
+    setChoice(null);
+    const { data, error } = await supabase.rpc("kiosk_punch", { p_pin: value, p_kind: kind });
     setBusy(false);
     setPin("");
     const r = data as PunchResult | null;
     if (error || !r) show({ ok: false, text: error?.message ?? t.error });
     else if (r.accepted) {
       const time = fmtTime(r.occurred_at ?? new Date(), kiosk?.timezone);
-      show({ ok: true, text: r.kind === "in" ? t.kioskWelcomeIn(r.first_name ?? "", time) : t.kioskWelcomeOut(r.first_name ?? "", time) });
+      const name = r.first_name ?? "";
+      show({
+        ok: true,
+        text:
+          r.kind === "in" ? t.kioskWelcomeIn(name, time) : r.kind === "out" ? t.kioskWelcomeOut(name, time) : t.kioskBreak(name, t.punchKinds[r.kind ?? ""] ?? "", time),
+      });
     } else show({ ok: false, text: t.kioskErrors[r.reason ?? ""] ?? t.error });
+  }
+
+  async function submit(value: string) {
+    setBusy(true);
+    const { data, error } = await supabase.rpc("kiosk_identify", { p_pin: value });
+    setBusy(false);
+    if (error || !data?.ok) {
+      setPin("");
+      show({ ok: false, text: error?.message ?? t.kioskErrors[data?.reason ?? ""] ?? t.error });
+      return;
+    }
+    const options = (data.options as string[]) ?? ["in"];
+    if (options.length === 1) return punch(value, options[0]);
+    setChoice({ pin: value, name: data.first_name as string, options });
+    if (choiceTimer.current) clearTimeout(choiceTimer.current);
+    choiceTimer.current = setTimeout(() => {
+      setChoice(null);
+      setPin("");
+    }, 20000);
   }
 
   function press(d: string) {
@@ -152,6 +180,22 @@ function Station() {
                 </Pressable>
               ))}
             </View>
+            {choice && (
+              <View style={styles.choice}>
+                <Text style={styles.pinLabel}>{t.kioskChoose(choice.name)}</Text>
+                {choice.options.map((k, i) => (
+                  <Button key={k} big variant={i === 0 ? "primary" : "dark"} title={t.punchActions[k]} busy={busy} onPress={() => punch(choice.pin, k)} />
+                ))}
+                <Button
+                  variant="ghost"
+                  title={t.cancel}
+                  onPress={() => {
+                    setChoice(null);
+                    setPin("");
+                  }}
+                />
+              </View>
+            )}
             {message && <Result ok={message.ok} title={message.text} />}
           </View>
         </View>
@@ -162,6 +206,7 @@ function Station() {
 }
 
 const styles = StyleSheet.create({
+  choice: { gap: space.sm, marginTop: space.sm },
   safe: { flex: 1, backgroundColor: colors.surface },
   center: { flex: 1, alignItems: "center", justifyContent: "center", padding: space.xl, gap: space.lg },
   page: { padding: space.xl, gap: space.lg },

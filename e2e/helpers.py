@@ -1,4 +1,5 @@
 """Shared helpers for the end-to-end checks (Playwright + the local backend in e2e/stack.mjs)."""
+import datetime as dt
 import json
 import os
 import urllib.request
@@ -7,6 +8,16 @@ API = "http://localhost:54321"
 APP = "http://localhost:5173"
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "out")
 os.makedirs(OUT, exist_ok=True)
+
+# The schedule scripts were written for the week of Monday 2026-11-23 as "next week".
+# wk() moves those dates to the real next week so the scripts keep working on any day.
+_today = dt.date.today()
+_SHIFT = dt.timedelta(days=(_today + dt.timedelta(days=7 - _today.weekday()) - dt.date(2026, 11, 23)).days)
+
+
+def wk(day):
+    """'2026-11-25' → the same weekday of the real next week (or the week after, for 11-30)."""
+    return (dt.date.fromisoformat(day) + _SHIFT).isoformat()
 
 
 def sql(query, params=None):

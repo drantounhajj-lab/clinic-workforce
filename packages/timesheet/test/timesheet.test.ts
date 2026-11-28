@@ -5,7 +5,7 @@ import { buildTimesheets, payPeriodFor, recentPayPeriods, type TimesheetInput, t
 const TZ = "America/Toronto";
 const at = (date: string, time: string) => zonedToUtc(date, time, TZ);
 let n = 0;
-const punch = (kind: "in" | "out", date: string, time: string, extra: Partial<TsPunch> = {}): TsPunch => ({
+const punch = (kind: TsPunch["kind"], date: string, time: string, extra: Partial<TsPunch> = {}): TsPunch => ({
   id: `p${++n}`,
   personId: "marie",
   employmentId: "marie-qc",
@@ -57,6 +57,27 @@ describe("buildTimesheets", () => {
     expect(row.entries).toHaveLength(1);
     expect(row.entries[0]).toMatchObject({ minutes: 484, breakMinutes: 30, paidMinutes: 454, issue: null });
     expect(row.regularMinutes).toBe(454);
+  });
+
+  it("uses punched breaks instead of the planned one", () => {
+    const [row] = buildTimesheets(
+      base(
+        [
+          punch("in", "2027-01-05", "09:00"),
+          punch("break_start", "2027-01-05", "12:00"),
+          punch("break_end", "2027-01-05", "12:45"),
+          punch("break_start", "2027-01-05", "15:00"),
+          punch("break_end", "2027-01-05", "15:10"),
+          punch("out", "2027-01-05", "17:00"),
+        ],
+        [shift("2027-01-05", "09:00", "17:00", 30)],
+      ),
+    );
+    expect(row.entries).toHaveLength(1);
+    expect(row.entries[0]).toMatchObject({ minutes: 480, breakMinutes: 55, breakSource: "punched", paidMinutes: 425 });
+    // Without break punches: the planned 30 minutes
+    const [plain] = buildTimesheets(base([punch("in", "2027-01-06", "09:00"), punch("out", "2027-01-06", "17:00")], [shift("2027-01-06", "09:00", "17:00", 30)]));
+    expect(plain.entries[0]).toMatchObject({ breakMinutes: 30, breakSource: "scheduled" });
   });
 
   it("keeps a shift that crosses midnight on the day it started", () => {
