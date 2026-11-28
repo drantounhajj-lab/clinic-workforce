@@ -1226,3 +1226,198 @@ describe("phase 2: availability, leave, coverage, templates, acknowledgements", 
     expect(await db.as(bea, "select id from public.staffing_ratio_rules where location_id = $1", [ids.ayl])).toHaveLength(1);
   });
 });
+
+describe("Nov 28: breaks, offline, alerts, import, policies, forms, surveys, courses", () => {
+  let omar: TestUser; // clinic manager, Hull
+  let ines: TestUser; // employee, Hull
+  let rita: TestUser; // employee, Hull
+  let zed: TestUser; // employee, Gatineau only
+  const p: Record<string, string> = {};
+  const e: Record<string, string> = {};
+  let acct = "";
+  const notes = (person: string, title: string) => db.admin<{ body: string }>("select body from app.notifications where person_id = $1 and title = $2", [person, title]);
+  const ago = async (minutes: number) => (await db.admin<{ t: string }>("select (now() - make_interval(mins => $1))::text as t", [minutes]))[0].t;
+
+  beforeAll(async () => {
+    const [hull] = await db.as<{ id: string }>(tony, "insert into public.locations (company_id, name, province, latitude, longitude) values ($1, 'Hull', 'QC', $2, $3) returning id", [ids.coQc, NEAR.lat, NEAR.lon]);
+    ids.hull = hull.id;
+    acct = (await db.admin<{ account_id: string }>("select account_id from public.locations where id = $1", [ids.hull]))[0].account_id;
+    const people = await db.as<{ id: string; email: string }>(
+      tony,
+      `insert into public.persons (first_name, last_name, email) values
+         ('Omar', 'Diallo', 'omar@example.com'), ('Ines', 'Diallo', 'ines@example.com'), ('Rita', 'Diallo', 'rita@example.com'),
+         ('Zed', 'Diallo', 'zed@example.com'), ('Leo', 'Diallo', 'leo@example.com')
+       returning id, email`,
+    );
+    for (const x of people) p[x.email.split("@")[0]] = x.id;
+    await db.as(tony, "insert into public.role_assignments (person_id, role, location_id) values ($1, 'clinic_manager', $2)", [p.omar, ids.hull]);
+    for (const [who, loc] of [["ines", ids.hull], ["rita", ids.hull], ["leo", ids.hull], ["zed", ids.gat]]) {
+      const [emp] = await db.as<{ id: string }>(tony, "insert into public.employments (person_id, company_id) values ($1, $2) returning id", [p[who], ids.coQc]);
+      await db.as(tony, "insert into public.employment_locations (employment_id, location_id) values ($1, $2)", [emp.id, loc]);
+      e[who] = emp.id;
+    }
+    omar = await db.createUser("omar@example.com");
+    ines = await db.createUser("ines@example.com");
+    rita = await db.createUser("rita@example.com");
+    zed = await db.createUser("zed@example.com");
+  });
+
+  it("breaks: start, end, out during a break ends it; wrong order refused", async () => {
+    const punch = (kind: string | null) => db.rpc<{ accepted: boolean; kind?: string; reason?: string }>(ines, "punch_with_location", [ids.hull, NEAR.lat, NEAR.lon, 10, null, false, false, null, kind]);
+    expect(await punch("break_start")).toMatchObject({ accepted: false, reason: "not_working" });
+    expect(await punch(null)).toMatchObject({ accepted: true, kind: "in" });
+    expect(await punch("in")).toMatchObject({ accepted: false, reason: "already_in" });
+    expect(await punch("break_start")).toMatchObject({ accepted: true, kind: "break_start" });
+    expect(await db.rpc(ines, "my_punch_state")).toMatchObject({ state: "on_break", location_id: ids.hull });
+    expect(await punch("break_start")).toMatchObject({ accepted: false, reason: "on_break" });
+    expect(await punch(null)).toMatchObject({ accepted: true, kind: "break_end" }); // older apps: back from break
+    expect(await punch("break_start")).toMatchObject({ accepted: true });
+    expect(await punch("out")).toMatchObject({ accepted: true, kind: "out" });
+    const kinds = await db.admin<{ kind: string; flags: string[] }>("select kind, flags from public.punches where person_id = $1 order by occurred_at, recorded_at", [p.ines]);
+    expect(kinds.map((k) => k.kind)).toEqual(["in", "break_start", "break_end", "break_start", "break_end", "out"]);
+    expect(kinds[4].flags).toEqual(["auto_break_end"]);
+  });
+
+  it("offline punches keep the phone's time for up to 72 hours, flagged", async () => {
+    await db.admin("update public.employments set start_date = current_date - 10 where id = $1", [e.ines]);
+    const t48 = await ago(48 * 60);
+    const r = await db.rpc<{ accepted: boolean; occurred_at: string; flags: string[] }>(ines, "punch_with_location", [ids.hull, NEAR.lat, NEAR.lon, 10, null, false, true, t48, "in"]);
+    expect(r.accepted).toBe(true);
+    expect(Date.parse(r.occurred_at)).toBe(Date.parse(t48));
+    expect(r.flags).toContain("offline");
+    const t80 = await ago(80 * 60);
+    const late = await db.rpc<{ occurred_at: string }>(ines, "punch_with_location", [ids.hull, NEAR.lat, NEAR.lon, 10, null, false, true, t80, "out"]);
+    expect(Date.now() - Date.parse(late.occurred_at)).toBeLessThan(60_000); // too old: the server's time is used
+  });
+
+  it("late and no punch-out alerts are sent once; today's attendance shows each person's status", async () => {
+    const week = (await db.admin<{ w: string }>("select (date_trunc('week', now() at time zone 'America/Toronto'))::date::text as w"))[0].w;
+    await db.as(omar, "insert into public.schedule_weeks (location_id, week_start, status, published_at) values ($1, $2, 'published', now()) on conflict (location_id, week_start) do update set status = 'published'", [ids.hull, week]);
+    const ins = "insert into public.shifts (location_id, week_start, employment_id, starts_at, ends_at) values ($1, $2, $3, now() + make_interval(mins => $4), now() + make_interval(mins => $5)) returning id";
+    const ritaShift = (await db.admin<{ id: string }>(ins, [ids.hull, week, e.rita, -20, 180]))[0].id;
+    const leoShift = (await db.admin<{ id: string }>(ins, [ids.hull, week, e.leo, -300, -60]))[0].id;
+    await db.rpc(omar, "manager_add_punch", [p.leo, ids.hull, "in", await ago(290), "test"]);
+
+    const sent = await db.admin<{ n: number }>("select app.check_attendance() as n");
+    expect(sent[0].n).toBeGreaterThanOrEqual(2);
+    expect((await notes(p.omar, "Pas encore arrivé(e)")).some((n) => n.body.startsWith("Rita Diallo"))).toBe(true);
+    expect((await notes(p.rita, "Arrivée non pointée")).length).toBe(1);
+    expect((await notes(p.leo, "Départ non pointé")).length).toBe(1);
+    await db.admin("select app.check_attendance()");
+    expect((await notes(p.rita, "Arrivée non pointée")).length).toBe(1); // once
+
+    const today = await db.rpc<{ shift_id: string; status: string }[]>(omar, "attendance_today");
+    const status = Object.fromEntries(today.map((x) => [x.shift_id, x.status]));
+    expect(status[ritaShift]).toBe("late");
+    expect(status[leoShift]).toBe("working");
+    expect(await db.rpc(zed, "attendance_today")).toEqual([]);
+  });
+
+  it("import a schedule: rows added once, overnight handled, people from elsewhere refused", async () => {
+    const rows = [
+      { employment_id: e.rita, date: "2027-04-05", start: "09:00", end: "17:00", break_minutes: 30 },
+      { employment_id: null, date: "2027-04-06", start: "22:00", end: "06:00" },
+      { employment_id: e.zed, date: "2027-04-07", start: "09:00", end: "12:00" },
+      { employment_id: e.rita, date: "2027-04-08", start: "nope", end: "12:00" },
+    ];
+    expect(await db.rpc(omar, "import_shifts", [ids.hull, JSON.stringify(rows)])).toMatchObject({
+      ok: true, added: 2, skipped: 0, errors: [{ row: 3, reason: "not_assigned" }, { row: 4, reason: "invalid" }],
+    });
+    expect(await db.rpc(omar, "import_shifts", [ids.hull, JSON.stringify(rows)])).toMatchObject({ added: 0, skipped: 2 });
+    const night = await db.admin<{ e: string }>("select to_char(ends_at at time zone 'America/Toronto', 'YYYY-MM-DD HH24:MI') as e from public.shifts where location_id = $1 and employment_id is null and week_start = '2027-04-05'", [ids.hull]);
+    expect(night).toEqual([{ e: "2027-04-07 06:00" }]);
+    expect(await db.rpc(rita, "import_shifts", [ids.hull, "[]"])).toMatchObject({ ok: false, reason: "not_allowed" });
+  });
+
+  it("policies: the audience sees them, every opening is logged, the file is readable only after opening", async () => {
+    const path = `${acct}/documents/11111111-1111-1111-1111-111111111111/politique-vacances.pdf`;
+    // Upload (Storage checks the same rules as these inserts)
+    await expect(db.as(rita, "insert into storage.objects (bucket_id, name) values ('workforce', $1)", [path])).rejects.toThrow(/row-level security/);
+    await db.as(omar, "insert into storage.objects (bucket_id, name) values ('workforce', $1)", [path]);
+    expect(await db.rpc(omar, "publish_document", [null, "Politique de vacances", "policy", null, null, [ids.hull], null, `other/${path}`, "x.pdf", "application/pdf", 10, null])).toMatchObject({ ok: false, reason: "bad_path" });
+    const pub = await db.rpc<{ ok: boolean; id: string; version: number }>(omar, "publish_document", [null, "Politique de vacances", "policy", "Règles 2027", null, [ids.hull], null, path, "politique-vacances.pdf", "application/pdf", 12345, null]);
+    expect(pub).toMatchObject({ ok: true, version: 1 });
+    expect((await notes(p.rita, "Nouvelle politique")).length).toBe(1);
+    expect((await notes(p.zed, "Nouvelle politique")).length).toBe(0);
+
+    expect((await db.rpc<{ id: string }[]>(rita, "my_documents")).map((d) => d.id)).toContain(pub.id);
+    expect((await db.rpc<{ id: string }[]>(zed, "my_documents")).map((d) => d.id)).not.toContain(pub.id);
+    expect(await db.rpc(zed, "open_document", [pub.id, "ios"])).toMatchObject({ ok: false, reason: "not_allowed" });
+
+    expect(await db.as(rita, "select name from storage.objects where name = $1", [path])).toHaveLength(0); // not opened yet
+    expect(await db.rpc(rita, "open_document", [pub.id, "ios"])).toMatchObject({ ok: true, path, version: 1 });
+    expect(await db.as(rita, "select name from storage.objects where name = $1", [path])).toHaveLength(1);
+    expect(await db.as(zed, "select name from storage.objects where name = $1", [path])).toHaveLength(0);
+
+    const report = await db.rpc<{ people: { person_id: string; opens: number; opened_latest: boolean }[] }>(omar, "document_report", [pub.id]);
+    const byPerson = Object.fromEntries(report.people.map((x) => [x.person_id, x]));
+    expect(byPerson[p.rita]).toMatchObject({ opens: 1, opened_latest: true });
+    expect(byPerson[p.ines]).toMatchObject({ opens: 0, opened_latest: false });
+    expect(byPerson[p.zed]).toBeUndefined();
+    expect(await db.rpc(rita, "document_report", [pub.id])).toMatchObject({ ok: false });
+    expect(await db.as(ines, "select id from public.document_views where person_id = $1", [p.rita])).toHaveLength(0);
+
+    // A new version: Rita hasn't opened it yet
+    const path2 = path.replace("vacances.pdf", "vacances-v2.pdf");
+    await db.as(omar, "insert into storage.objects (bucket_id, name) values ('workforce', $1)", [path2]);
+    expect(await db.rpc(omar, "publish_document", [pub.id, null, null, null, null, null, null, path2, "politique-vacances-v2.pdf", "application/pdf", 2000, "Nouveaux délais"])).toMatchObject({ ok: true, version: 2 });
+    const again = await db.rpc<{ people: { person_id: string; opened_latest: boolean; opens: number }[] }>(omar, "document_report", [pub.id]);
+    expect(again.people.find((x) => x.person_id === p.rita)).toMatchObject({ opens: 1, opened_latest: false });
+    await expect(db.as(rita, "insert into public.documents (title) values ('x')")).rejects.toThrow(/row-level security/);
+  });
+
+  it("forms: required answers, own photos only, the right people see submissions", async () => {
+    const fields = [
+      { id: "temp", type: "number", label: "Température autoclave", required: true },
+      { id: "ok", type: "check", label: "Cycle complété", required: true },
+      { id: "pic", type: "photo", label: "Photo du rapport", required: false },
+    ];
+    const [tpl] = await db.as<{ id: string }>(omar, "insert into public.form_templates (title, fields, location_ids) values ('Registre autoclave', $1, $2) returning id", [JSON.stringify(fields), [ids.hull]]);
+    expect(await db.rpc(rita, "submit_form", [tpl.id, ids.hull, JSON.stringify({ temp: 134 })])).toMatchObject({ ok: false, reason: "missing", field: "ok" });
+    expect(await db.rpc(rita, "submit_form", [tpl.id, ids.hull, JSON.stringify({ temp: 134, ok: true, pic: `${acct}/forms/${p.ines}/x.jpg` })])).toMatchObject({ ok: false, reason: "invalid" });
+    const photo = `${acct}/forms/${p.rita}/abc.jpg`;
+    await db.as(rita, "insert into storage.objects (bucket_id, name) values ('workforce', $1)", [photo]);
+    await expect(db.as(rita, "insert into storage.objects (bucket_id, name) values ('workforce', $1)", [`${acct}/forms/${p.ines}/y.jpg`])).rejects.toThrow(/row-level security/);
+    expect(await db.rpc(rita, "submit_form", [tpl.id, ids.hull, JSON.stringify({ temp: 134, ok: true, pic: photo })])).toMatchObject({ ok: true });
+    expect(await db.rpc(zed, "submit_form", [tpl.id, ids.gat, JSON.stringify({ temp: 134, ok: true })])).toMatchObject({ ok: false, reason: "not_allowed" });
+    expect(await db.as(omar, "select id from public.form_submissions where template_id = $1", [tpl.id])).toHaveLength(1);
+    expect(await db.as(ines, "select id from public.form_submissions where template_id = $1", [tpl.id])).toHaveLength(0);
+    expect(await db.as(omar, "select name from storage.objects where name = $1", [photo])).toHaveLength(1);
+    expect(await db.as(ines, "select name from storage.objects where name = $1", [photo])).toHaveLength(0);
+  });
+
+  it("surveys: one answer each; anonymous answers carry no name; results hidden under 3 answers", async () => {
+    const q = [{ id: "q1", type: "rating", label: "Satisfaction" }, { id: "q2", type: "text", label: "Commentaires" }];
+    const [s] = await db.as<{ id: string }>(omar, "insert into public.surveys (title, questions, location_ids) values ('Climat de travail', $1, $2) returning id", [JSON.stringify(q), [ids.hull]]);
+    expect((await db.rpc<{ id: string; answered: boolean }[]>(rita, "my_surveys")).find((x) => x.id === s.id)).toMatchObject({ answered: false });
+    expect(await db.rpc(rita, "submit_survey", [s.id, JSON.stringify({ q1: 4, q2: "Bien" })])).toMatchObject({ ok: true });
+    expect(await db.rpc(rita, "submit_survey", [s.id, JSON.stringify({ q1: 1 })])).toMatchObject({ ok: false, reason: "already_answered" });
+    expect(await db.rpc(zed, "submit_survey", [s.id, JSON.stringify({ q1: 1 })])).toMatchObject({ ok: false, reason: "not_allowed" });
+    expect(await db.admin("select person_id from public.survey_responses where survey_id = $1", [s.id])).toEqual([{ person_id: null }]);
+    expect(await db.rpc(omar, "survey_results", [s.id])).toMatchObject({ ok: true, responses: 1, hidden: true, answers: [] });
+    expect(await db.as(omar, "select id from public.survey_responses")).toHaveLength(0); // only through survey_results
+    await db.rpc(ines, "submit_survey", [s.id, JSON.stringify({ q1: 5 })]);
+    const leo = await db.createUser("leo@example.com");
+    await db.rpc(leo, "submit_survey", [s.id, JSON.stringify({ q1: 3 })]);
+    const results = await db.rpc<{ hidden: boolean; answers: unknown[] }>(omar, "survey_results", [s.id]);
+    expect(results.hidden).toBe(false);
+    expect(results.answers).toHaveLength(3);
+  });
+
+  it("courses: assigned by managers, quiz answers never sent, marked on the server", async () => {
+    const lessons = [{ id: "l1", title: "Hygiène des mains", kind: "text", body: "..." }, { id: "l2", title: "Vidéo", kind: "link", url: "https://example.com" }];
+    const quiz = [{ id: "a", question: "Durée du lavage?", choices: ["5 s", "20 s"], answer: 1 }, { id: "b", question: "Gants?", choices: ["Oui", "Non"], answer: 0 }];
+    const [c] = await db.as<{ id: string }>(omar, "insert into public.courses (title, lessons, quiz, pass_percent) values ('Prévention des infections', $1, $2, 100) returning id", [JSON.stringify(lessons), JSON.stringify(quiz)]);
+    expect(await db.rpc(omar, "assign_course", [c.id, [p.rita, p.zed], "2027-01-31"])).toMatchObject({ ok: true, assigned: 1 });
+    expect((await notes(p.rita, "Nouvelle formation")).length).toBe(1);
+    const mine = await db.rpc<{ id: string; quiz: Record<string, unknown>[] }[]>(rita, "my_courses");
+    expect(mine[0].id).toBe(c.id);
+    expect(mine[0].quiz.every((x) => !("answer" in x))).toBe(true);
+    expect(await db.as(rita, "select quiz from public.courses")).toHaveLength(0);
+    await db.rpc(rita, "complete_lesson", [c.id, "l1"]);
+    expect(await db.rpc(rita, "submit_quiz", [c.id, [1, 1]])).toMatchObject({ ok: true, score: 50, passed: false });
+    expect(await db.rpc(rita, "submit_quiz", [c.id, [1, 0]])).toMatchObject({ ok: true, score: 100, passed: true });
+    expect(await db.as(omar, "select attempts, best_score, passed_at is not null as passed from public.course_progress where person_id = $1", [p.rita])).toEqual([{ attempts: 2, best_score: 100, passed: true }]);
+    expect(await db.rpc(zed, "submit_quiz", [c.id, [1, 0]])).toMatchObject({ ok: false, reason: "not_assigned" });
+  });
+});
