@@ -223,7 +223,7 @@ export default function ClockScreen() {
       )}
 
       <Card style={styles.shiftCard}>
-        <Label>{t.nextShift}</Label>
+        <Label>{nextShift && Date.parse(nextShift.starts_at) <= Date.now() ? t.currentShift : t.nextShift}</Label>
         {nextShift ? (
           <>
             <Text style={styles.big}>

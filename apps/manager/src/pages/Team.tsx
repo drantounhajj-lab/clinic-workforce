@@ -254,7 +254,11 @@ function Policies() {
     if (open === id) return setOpen(null);
     const { data: res, error: err } = await supabase.rpc("document_report", { p_document_id: id });
     if (err || !res?.ok) return setError(err ? friendly(err, t) : t.error);
-    setReports({ ...reports, [id]: res.people as ReportRow[] });
+    // Who hasn't opened the latest version first, then by name
+    const people = [...(res.people as ReportRow[])].sort(
+      (a, b) => Number(a.opened_latest) - Number(b.opened_latest) || name(a.person_id).localeCompare(name(b.person_id)),
+    );
+    setReports({ ...reports, [id]: people });
     setOpen(id);
   }
 

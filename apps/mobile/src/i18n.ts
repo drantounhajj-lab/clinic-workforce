@@ -98,6 +98,7 @@ const en = {
   // Clock
   clinic: "Clinic",
   nextShift: "Your next shift",
+  currentShift: "Your shift now",
   noShift: "No upcoming shift",
   clockIn: "Clock in",
   clockOut: "Clock out",
@@ -400,6 +401,7 @@ const fr: typeof en = {
   setUpKiosk: "Configurer cet appareil comme iPad de clinique",
   clinic: "Clinique",
   nextShift: "Votre prochain quart",
+  currentShift: "Votre quart en cours",
   noShift: "Aucun quart à venir",
   clockIn: "Pointer l'arrivée",
   clockOut: "Pointer le départ",
