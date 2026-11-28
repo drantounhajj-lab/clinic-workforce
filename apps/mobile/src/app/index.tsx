@@ -24,6 +24,7 @@ export default function ClockScreen() {
   const clinic = clinics.find((c) => c.id === clinicId) ?? clinics[0];
   const [punches, setPunches] = useState<Punch[]>([]);
   const [nextShift, setNextShift] = useState<Shift | null>(null);
+  const [shiftStarted, setShiftStarted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [outcome, setOutcome] = useState<{ ok: boolean; title: string; lines: string[] } | null>(null);
@@ -43,7 +44,9 @@ export default function ClockScreen() {
         : Promise.resolve({ data: [] }),
     ]);
     setPunches((p.data as Punch[]) ?? []);
-    setNextShift(((s.data as Shift[]) ?? [])[0] ?? null);
+    const first = ((s.data as Shift[]) ?? [])[0] ?? null;
+    setNextShift(first);
+    setShiftStarted(!!first && Date.parse(first.starts_at) <= Date.now());
   }, [me, employments]);
 
   // Fresh data each time the tab is shown (tabs stay mounted).
@@ -223,7 +226,7 @@ export default function ClockScreen() {
       )}
 
       <Card style={styles.shiftCard}>
-        <Label>{nextShift && Date.parse(nextShift.starts_at) <= Date.now() ? t.currentShift : t.nextShift}</Label>
+        <Label>{shiftStarted ? t.currentShift : t.nextShift}</Label>
         {nextShift ? (
           <>
             <Text style={styles.big}>
