@@ -90,6 +90,18 @@ if (docs?.length) {
   if (!file?.ok) problems.push("policy file didn't download from the signed link");
   else console.log(`  ✓ policy file downloaded (${(await file.arrayBuffer()).byteLength} bytes)`);
 } else problems.push("no policy for Marie (run manager_nov28.py first)");
+// Chat tab
+const chats = await check("my_conversations", sb.rpc("my_conversations"));
+await check("chat_badge", sb.rpc("chat_badge"));
+await check("my_announcements", sb.rpc("my_announcements"));
+await check("my_notification_settings", sb.rpc("my_notification_settings"));
+await check("chat_directory", sb.rpc("chat_directory"));
+const clinicChannel = chats?.find((c) => c.kind === "channel" && !c.job_role_id);
+if (clinicChannel) {
+  await check("send_chat_message", sb.rpc("send_chat_message", { p_conversation_id: clinicChannel.id, p_body: "Test depuis l'app" }));
+  await check("chat_messages_page", sb.rpc("chat_messages_page", { p_conversation_id: clinicChannel.id, p_before: null, p_limit: 60 }));
+  await check("mark_chat_read", sb.rpc("mark_chat_read", { p_conversation_id: clinicChannel.id }));
+} else problems.push("Marie has no clinic channel");
 const photoPath = `${me.account_id}/forms/${me.id}/phone-${Date.now()}.jpg`;
 await check("photo upload from the phone (ArrayBuffer)", sb.storage.from("workforce").upload(photoPath, new Uint8Array([255, 216, 255, 224, 1, 2, 3]).buffer, { contentType: "image/jpeg" }));
 

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import { downloadBlob } from "../excel";
 import { friendly } from "../i18n";
 import { personName, useSession } from "../session";
 import { must, supabase } from "../supabase";
 import { useTeamText } from "../teamI18n";
+import { downloadBlob } from "../excel";
+import { saveWorkbook } from "../workbook";
 
 // ---------------------------------------------------------------- shared
 
@@ -32,22 +33,6 @@ const safeName = (name: string) =>
     .replace(/[̀-ͯ]/g, "")
     .replace(/[^\w.-]+/g, "-")
     .slice(-120);
-
-async function exceljs() {
-  const mod = (await import("exceljs")) as unknown as { default?: typeof import("exceljs") } & typeof import("exceljs");
-  return mod.default ?? mod;
-}
-
-async function saveWorkbook(sheets: { name: string; header: string[]; rows: (string | number | null)[][] }[], file: string) {
-  const wb = new (await exceljs()).Workbook();
-  for (const sh of sheets) {
-    const ws = wb.addWorksheet(sh.name.slice(0, 31).replace(/[\\/*?:[\]]/g, " "));
-    ws.addRow(sh.header).font = { bold: true };
-    sh.rows.forEach((r) => ws.addRow(r));
-    ws.columns.forEach((c) => (c.width = 22));
-  }
-  downloadBlob(new Blob([await wb.xlsx.writeBuffer()], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), file);
-}
 
 function useFormatters() {
   const { lang } = useSession();

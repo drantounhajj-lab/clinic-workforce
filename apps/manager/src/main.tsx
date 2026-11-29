@@ -10,14 +10,15 @@ import { Timesheets } from "./pages/Timesheets";
 import { Roles } from "./pages/Roles";
 import { Overview } from "./pages/Overview";
 import { Team } from "./pages/Team";
+import { Messages } from "./pages/Messages";
 import { Schedule } from "./pages/Schedule";
 import { Swaps } from "./pages/Swaps";
 import { personName, SessionProvider, useSession } from "./session";
 import { type Permission, supabase } from "./supabase";
 import "./styles.css";
 
-type Page = "schedule" | "overview" | "swaps" | "requests" | "timesheets" | "team" | "employees" | "roles" | "clinics" | "kiosks" | "punches";
-const PAGES: Page[] = ["schedule", "overview", "swaps", "requests", "timesheets", "team", "employees", "roles", "clinics", "kiosks", "punches"];
+type Page = "schedule" | "overview" | "swaps" | "requests" | "messages" | "timesheets" | "team" | "employees" | "roles" | "clinics" | "kiosks" | "punches";
+const PAGES: Page[] = ["schedule", "overview", "swaps", "requests", "messages", "timesheets", "team", "employees", "roles", "clinics", "kiosks", "punches"];
 
 function pageFromHash(): Page | null {
   const h = window.location.hash.replace("#", "") as Page;
@@ -29,12 +30,25 @@ function Shell() {
   const [hashPage, setHashPage] = useState<Page | null>(pageFromHash);
   const [pendingSwaps, setPendingSwaps] = useState(0);
   const [pendingRequests, setPendingRequests] = useState(0);
+  const [unreadChat, setUnreadChat] = useState(0);
 
   useEffect(() => {
     const onHash = () => setHashPage(pageFromHash());
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
+
+  const hasData = !!data;
+  const countChat = useCallback(async () => {
+    const { data: b } = await supabase.rpc("chat_badge");
+    setUnreadChat(b ? (b.messages ?? 0) + (b.announcements ?? 0) : 0);
+  }, []);
+  useEffect(() => {
+    if (!hasData) return;
+    countChat();
+    const timer = window.setInterval(countChat, 30_000);
+    return () => window.clearInterval(timer);
+  }, [hasData, countChat]);
 
   const canSwaps = visiblePages.includes("swaps");
   const countSwaps = useCallback(async () => {
@@ -145,6 +159,7 @@ function Shell() {
               {t.nav[p]}
               {p === "swaps" && pendingSwaps > 0 && <span className="badge">{pendingSwaps}</span>}
               {p === "requests" && pendingRequests > 0 && <span className="badge">{pendingRequests}</span>}
+              {p === "messages" && unreadChat > 0 && <span className="badge">{unreadChat}</span>}
             </a>
           ))}
         </nav>
@@ -160,6 +175,7 @@ function Shell() {
         {page === "team" && <Team />}
         {page === "swaps" && <Swaps onChange={countSwaps} />}
         {page === "requests" && <Requests onChange={countRequests} />}
+        {page === "messages" && <Messages onChange={countChat} />}
         {page === "timesheets" && <Timesheets />}
         {page === "employees" && <Employees />}
         {page === "roles" && <Roles />}
@@ -179,6 +195,7 @@ function useShellState() {
     overview: has("schedule"),
     swaps: has("schedule"),
     requests: has("schedule") || has("employees") || has("punches"),
+    messages: true,
     timesheets: has("punches"),
     employees: has("employees") || s.isOwner,
     team: has("employees") || s.isOwner,

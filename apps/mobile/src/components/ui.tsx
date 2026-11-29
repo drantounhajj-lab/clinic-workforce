@@ -22,6 +22,7 @@ export function Button({
   variant = "secondary",
   big,
   busy,
+  disabled,
   accessibilityHint,
 }: {
   title: string;
@@ -29,6 +30,7 @@ export function Button({
   variant?: Variant;
   big?: boolean;
   busy?: boolean;
+  disabled?: boolean;
   accessibilityHint?: string;
 }) {
   const v = variants[variant];
@@ -36,8 +38,9 @@ export function Button({
     <Pressable
       accessibilityRole="button"
       accessibilityHint={accessibilityHint}
-      onPress={busy ? undefined : onPress}
-      style={({ pressed }) => [styles.button, big && styles.big, { backgroundColor: v.bg, borderColor: v.border }, pressed && { opacity: 0.8 }]}
+      accessibilityState={{ disabled: !!disabled, busy: !!busy }}
+      onPress={busy || disabled ? undefined : onPress}
+      style={({ pressed }) => [styles.button, big && styles.big, { backgroundColor: v.bg, borderColor: v.border }, pressed && { opacity: 0.8 }, disabled && { opacity: 0.45 }]}
     >
       {busy ? <ActivityIndicator color={v.fg} /> : <Text style={[styles.buttonText, big && styles.bigText, { color: v.fg }]}>{title}</Text>}
     </Pressable>

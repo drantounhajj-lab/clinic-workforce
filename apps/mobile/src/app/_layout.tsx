@@ -8,6 +8,7 @@ import { Kiosk } from "../components/Kiosk";
 import { Login } from "../components/Login";
 import { Button, Card, Muted } from "../components/ui";
 import { SessionProvider, useSession } from "../session";
+import { useChatBadge } from "../chatBadge";
 import * as Notifications from "expo-notifications";
 import { router } from "expo-router";
 import { registerForPush } from "../push";
@@ -40,7 +41,10 @@ function ShiftSyncer() {
     // Tapping a notification opens the right tab
     const tapped = Notifications.addNotificationResponseReceivedListener((response) => {
       const type = (response.notification.request.content.data as { type?: string } | undefined)?.type;
-      if (type === "time_off" || type === "availability" || type === "punch_correction") router.navigate("/requests");
+      const data = response.notification.request.content.data as { conversation_id?: string } | undefined;
+      if (type === "chat" && data?.conversation_id) router.navigate({ pathname: "/chat", params: { c: data.conversation_id } });
+      else if (type === "announcement" || type === "chat") router.navigate("/chat");
+      else if (type === "time_off" || type === "availability" || type === "punch_correction") router.navigate("/requests");
       else if (type === "document" || type === "course" || type === "survey" || type === "form") router.navigate("/team");
       else if (type === "punch") router.navigate("/");
       else if (type) router.navigate("/schedule");
@@ -53,6 +57,7 @@ function ShiftSyncer() {
 
 function Gate() {
   const { t, ready, session, isAnonymous, me } = useSession();
+  const chatBadge = useChatBadge(session && !isAnonymous ? me?.id : undefined);
 
   if (!ready) {
     return (
@@ -93,6 +98,10 @@ function Gate() {
     >
       <Tabs.Screen name="index" options={{ title: t.tabs.clock, tabBarIcon: ({ color }) => <Icon name="clock" color={color} /> }} />
       <Tabs.Screen name="schedule" options={{ title: t.tabs.schedule, tabBarIcon: ({ color }) => <Icon name="schedule" color={color} /> }} />
+      <Tabs.Screen
+        name="chat"
+        options={{ title: t.tabs.chat, headerShown: false, tabBarBadge: chatBadge > 0 ? (chatBadge > 99 ? "99+" : chatBadge) : undefined, tabBarIcon: ({ color }) => <Icon name="chat" color={color} /> }}
+      />
       <Tabs.Screen name="requests" options={{ title: t.tabs.requests, tabBarIcon: ({ color }) => <Icon name="requests" color={color} /> }} />
       <Tabs.Screen name="team" options={{ title: t.tabs.team, tabBarIcon: ({ color }) => <Icon name="team" color={color} /> }} />
       <Tabs.Screen name="setup" options={{ title: t.tabs.setup, tabBarIcon: ({ color }) => <Icon name="setup" color={color} /> }} />

@@ -1447,3 +1447,177 @@ describe("Nov 28: breaks, offline, alerts, import, policies, forms, surveys, cou
     expect(await db.rpc(zed, "submit_quiz", [c.id, [1, 0]])).toMatchObject({ ok: false, reason: "not_assigned" });
   });
 });
+
+describe("Phase 3: team chat and announcements", () => {
+  let nadia: TestUser; // clinic manager, Hull (no employment)
+  let hana: TestUser; // works at Hull and Gatineau
+  let kim: TestUser; // Hull, with a position
+  let max: TestUser; // Gatineau only
+  let sam: TestUser; // Hull
+  const p: Record<string, string> = {};
+  let role = "";
+  type Conv = { id: string; kind: string; title: string; location_id: string | null; job_role_id: string | null; unread: number; muted: boolean };
+  const convs = (u: TestUser) => db.rpc<Conv[]>(u, "my_conversations");
+  const channel = async (u: TestUser, loc: string) => (await convs(u)).find((c) => c.kind === "channel" && c.location_id === loc && !c.job_role_id);
+  const pushes = (person: string, type: string) =>
+    db.admin<{ title: string; body: string }>("select title, body from app.notifications where person_id = $1 and data->>'type' = $2 order by created_at", [person, type]);
+
+  beforeAll(async () => {
+    const people = await db.as<{ id: string; email: string }>(
+      tony,
+      `insert into public.persons (first_name, last_name, email) values
+         ('Nadia', 'Roy', 'nadia.chat@example.com'), ('Hana', 'Roy', 'hana@example.com'), ('Kim', 'Roy', 'kim@example.com'),
+         ('Max', 'Roy', 'max@example.com'), ('Sam', 'Roy', 'sam.chat@example.com')
+       returning id, email`,
+    );
+    for (const x of people) p[x.email.split(/[.@]/)[0]] = x.id;
+    await db.as(tony, "insert into public.role_assignments (person_id, role, location_id) values ($1, 'clinic_manager', $2)", [p.nadia, ids.hull]);
+    [{ id: role }] = await db.admin<{ id: string }>("select id from public.job_roles where account_id = (select account_id from public.locations where id = $1) order by name_fr limit 1", [ids.hull]);
+    for (const [who, locs, jobRole] of [["hana", [ids.hull, ids.gat], null], ["kim", [ids.hull], role], ["max", [ids.gat], null], ["sam", [ids.hull], null]] as const) {
+      const [emp] = await db.as<{ id: string }>(tony, "insert into public.employments (person_id, company_id, job_role_id) values ($1, $2, $3) returning id", [p[who], ids.coQc, jobRole]);
+      for (const loc of locs) await db.as(tony, "insert into public.employment_locations (employment_id, location_id) values ($1, $2)", [emp.id, loc]);
+    }
+    nadia = await db.createUser("nadia.chat@example.com");
+    hana = await db.createUser("hana@example.com");
+    kim = await db.createUser("kim@example.com");
+    max = await db.createUser("max@example.com");
+    sam = await db.createUser("sam.chat@example.com");
+  });
+
+  it("every clinic has a channel; people in several clinics are in each; others can't read it", async () => {
+    const hull = await channel(hana, ids.hull);
+    const gat = await channel(hana, ids.gat);
+    expect(hull?.title).toBe("Hull");
+    expect(gat).toBeDefined();
+    expect(await channel(kim, ids.hull)).toBeDefined();
+    expect(await channel(kim, ids.gat)).toBeUndefined();
+    expect(await channel(nadia, ids.hull)).toBeDefined(); // manages Hull without working there
+    expect(await channel(max, ids.hull)).toBeUndefined();
+
+    expect(await db.rpc(kim, "send_chat_message", [hull!.id, "Le stérilisateur est réparé"])).toMatchObject({ ok: true });
+    expect(await db.rpc(max, "send_chat_message", [hull!.id, "intrus"])).toMatchObject({ ok: false, reason: "not_member" });
+    expect(await db.rpc(max, "chat_messages_page", [hull!.id, null, 50])).toMatchObject({ ok: false, reason: "not_member" });
+    expect(await db.as(max, "select id from public.chat_messages")).toHaveLength(0);
+    expect(await db.as(max, "select id from public.chat_conversations where id = $1", [hull!.id])).toHaveLength(0);
+
+    // Push to the others, not to the sender or outsiders
+    expect(await pushes(p.hana, "chat")).toEqual([{ title: "Hull", body: "Kim Roy : Le stérilisateur est réparé" }]);
+    expect(await pushes(p.nadia, "chat")).toHaveLength(1);
+    expect(await pushes(p.kim, "chat")).toHaveLength(0);
+    expect(await pushes(p.max, "chat")).toHaveLength(0);
+
+    // A new clinic gets its channel; renaming the clinic renames it
+    const [loc] = await db.as<{ id: string }>(tony, "insert into public.locations (company_id, name, province) values ($1, 'Aylmer test', 'QC') returning id", [ids.coQc]);
+    await db.as(tony, "update public.locations set name = 'Aylmer B' where id = $1", [loc.id]);
+    expect(await db.admin("select title from public.chat_conversations where location_id = $1", [loc.id])).toEqual([{ title: "Aylmer B" }]);
+  });
+
+  it("unread counts, mark as read, mute and the chat notification setting", async () => {
+    const hull = (await channel(hana, ids.hull))!;
+    expect(hull.unread).toBe(1);
+    expect(await db.rpc(hana, "chat_badge")).toMatchObject({ messages: 1 });
+    await db.rpc(hana, "mark_chat_read", [hull.id]);
+    expect((await channel(hana, ids.hull))!.unread).toBe(0);
+
+    await db.rpc(sam, "set_chat_muted", [hull.id, true]);
+    await db.rpc(nadia, "set_notification_settings", [false]);
+    expect(await db.rpc(nadia, "my_notification_settings")).toEqual({ chat_push: false });
+    await db.rpc(kim, "send_chat_message", [hull.id, "Réunion à 12 h"]);
+    expect(await pushes(p.sam, "chat")).toHaveLength(1); // only the first message: muted since
+    expect(await pushes(p.nadia, "chat")).toHaveLength(1); // chat notifications off since
+    expect(await pushes(p.hana, "chat")).toHaveLength(2);
+    const samView = (await channel(sam, ids.hull))!;
+    expect(samView).toMatchObject({ muted: true, unread: 2 });
+    expect(await db.rpc(sam, "chat_badge")).toMatchObject({ messages: 0 }); // muted conversations don't count in the badge
+
+    const page = await db.rpc<{ ok: boolean; messages: { body: string; sender: string; mine: boolean }[] }>(hana, "chat_messages_page", [hull.id, null, 50]);
+    expect(page.messages.map((m) => m.body)).toEqual(["Réunion à 12 h", "Le stérilisateur est réparé"]);
+    expect(page.messages[0]).toMatchObject({ sender: "Kim Roy", mine: false });
+  });
+
+  it("direct messages: one conversation per pair, private to the two", async () => {
+    const a = await db.rpc<{ ok: boolean; id: string }>(hana, "start_direct_chat", [p.max]);
+    const b = await db.rpc<{ ok: boolean; id: string }>(max, "start_direct_chat", [p.hana]);
+    expect(a.ok).toBe(true);
+    expect(b.id).toBe(a.id);
+    await db.rpc(hana, "send_chat_message", [a.id, "Peux-tu me remplacer jeudi?"]);
+    expect(await pushes(p.max, "chat")).toEqual([{ title: "Hana Roy", body: "Peux-tu me remplacer jeudi?" }]);
+    expect((await convs(max)).find((c) => c.id === a.id)).toMatchObject({ kind: "direct", title: "Hana Roy", unread: 1 });
+    expect(await db.rpc(sam, "chat_messages_page", [a.id, null, 50])).toMatchObject({ ok: false });
+    expect(await db.rpc(hana, "start_direct_chat", [p.hana])).toMatchObject({ ok: false });
+    // Own messages can be deleted, not someone else's
+    const [m] = await db.admin<{ id: string }>("select id from public.chat_messages where conversation_id = $1", [a.id]);
+    expect(await db.rpc(max, "delete_chat_message", [m.id])).toMatchObject({ ok: false, reason: "forbidden" });
+    expect(await db.rpc(hana, "delete_chat_message", [m.id])).toMatchObject({ ok: true });
+    const page = await db.rpc<{ messages: { body: string | null; deleted: boolean }[] }>(max, "chat_messages_page", [a.id, null, 50]);
+    expect(page.messages[0]).toMatchObject({ body: null, deleted: true });
+  });
+
+  it("group chats: members only, add people, leave", async () => {
+    const g = await db.rpc<{ ok: boolean; id: string }>(kim, "create_group_chat", ["Équipe soins de plaies", [p.hana, p.max]]);
+    expect(g.ok).toBe(true);
+    await db.rpc(max, "send_chat_message", [g.id, "Bonjour"]);
+    expect(await db.rpc(sam, "chat_messages_page", [g.id, null, 50])).toMatchObject({ ok: false });
+    expect(await db.rpc(sam, "add_to_group_chat", [g.id, [p.sam]])).toMatchObject({ ok: false });
+    expect(await db.rpc(hana, "add_to_group_chat", [g.id, [p.sam]])).toMatchObject({ ok: true, added: 1 });
+    expect((await convs(sam)).find((c) => c.id === g.id)).toMatchObject({ kind: "group", title: "Équipe soins de plaies" });
+    expect(await db.rpc(max, "leave_group_chat", [g.id])).toEqual({ ok: true });
+    expect(await db.rpc(max, "send_chat_message", [g.id, "?"])).toMatchObject({ ok: false, reason: "not_member" });
+    const members = await db.rpc<{ people: { name: string }[] }>(kim, "chat_members_list", [g.id]);
+    expect(members.people.map((x) => x.name)).toEqual(["Hana Roy", "Kim Roy", "Sam Roy"]);
+  });
+
+  it("channels by position: created by managers, only that position (and the clinic's managers)", async () => {
+    expect(await db.rpc(sam, "create_channel", ["Assistantes Hull", ids.hull, role])).toMatchObject({ ok: false, reason: "forbidden" });
+    const c = await db.rpc<{ ok: boolean; id: string }>(nadia, "create_channel", ["Assistantes Hull", ids.hull, role]);
+    expect(c.ok).toBe(true);
+    expect(await db.rpc(nadia, "create_channel", ["Doublon", ids.hull, role])).toMatchObject({ ok: false, reason: "exists", id: c.id });
+    expect((await convs(kim)).some((x) => x.id === c.id)).toBe(true);
+    expect((await convs(sam)).some((x) => x.id === c.id)).toBe(false);
+    expect((await convs(nadia)).some((x) => x.id === c.id)).toBe(true);
+    // Clinic channels can't be archived; position channels can
+    const hull = (await channel(nadia, ids.hull))!;
+    expect(await db.rpc(nadia, "archive_channel", [hull.id])).toMatchObject({ ok: false, reason: "clinic_channel" });
+    expect(await db.rpc(nadia, "archive_channel", [c.id])).toMatchObject({ ok: true });
+    expect((await convs(kim)).some((x) => x.id === c.id)).toBe(false);
+  });
+
+  it("announcements: audience limited to people the manager reaches; delivered, read and acknowledged recorded separately", async () => {
+    expect(await db.rpc(sam, "send_announcement", ["Test", "x", null, null, null, null, false])).toMatchObject({ ok: false, reason: "forbidden" });
+    await db.rpc(kim, "register_push_token", ["ExponentPushToken[kimkimkimkimkim]", "ios"]);
+    const sent = await db.rpc<{ ok: boolean; id: string; recipients: number }>(
+      nadia, "send_announcement", ["Nouvelle procédure de stérilisation", "À lire avant lundi.", null, [ids.hull], null, null, true]);
+    expect(sent.ok).toBe(true);
+    const rec = await db.admin<{ person_id: string; push_sent_at: string | null }>("select person_id, push_sent_at from public.announcement_recipients where announcement_id = $1", [sent.id]);
+    const who = new Set(rec.map((r) => r.person_id));
+    expect(who.has(p.kim) && who.has(p.hana) && who.has(p.sam)).toBe(true);
+    expect(who.has(p.max)).toBe(false); // Gatineau only
+    expect(who.has(p.nadia)).toBe(false);
+    expect(rec.find((r) => r.person_id === p.kim)!.push_sent_at).not.toBeNull(); // has a phone registered
+    expect(rec.find((r) => r.person_id === p.sam)!.push_sent_at).toBeNull();
+    // Nadia can't reach Max (another clinic) even by name
+    expect(await db.rpc(nadia, "send_announcement", ["Hors clinique", "x", null, null, null, [p.max], false])).toMatchObject({ ok: false, reason: "no_recipients" });
+
+    const status = async () => (await db.rpc<{ people: { name: string; delivered_at: string | null; read_at: string | null; acknowledged_at: string | null }[] }>(nadia, "announcement_report", [sent.id])).people.find((x) => x.name === "Kim Roy")!;
+    expect(await status()).toMatchObject({ delivered_at: null, read_at: null, acknowledged_at: null });
+    expect(await db.rpc(kim, "chat_badge")).toMatchObject({ announcements: 1 });
+    let s = await status();
+    expect(s.delivered_at).not.toBeNull();
+    expect(s.read_at).toBeNull();
+    const mine = await db.rpc<{ id: string; require_ack: boolean; author: string }[]>(kim, "my_announcements");
+    expect(mine[0]).toMatchObject({ id: sent.id, require_ack: true, author: "Nadia Roy" });
+    await db.rpc(kim, "read_announcement", [sent.id]);
+    s = await status();
+    expect(s.read_at).not.toBeNull();
+    expect(s.acknowledged_at).toBeNull();
+    expect(await db.rpc(kim, "acknowledge_announcement", [sent.id])).toEqual({ ok: true });
+    expect((await status()).acknowledged_at).not.toBeNull();
+    expect(await db.rpc(kim, "chat_badge")).toMatchObject({ announcements: 0 });
+
+    const list = await db.rpc<{ id: string; recipients: number; delivered: number; read: number; acknowledged: number }[]>(nadia, "sent_announcements");
+    expect(list.find((a) => a.id === sent.id)).toMatchObject({ delivered: 1, read: 1, acknowledged: 1 });
+    expect(await db.rpc(kim, "announcement_report", [sent.id])).toMatchObject({ ok: false, reason: "forbidden" });
+    expect(await db.as(max, "select id from public.announcements")).toHaveLength(0);
+    expect(await pushes(p.kim, "announcement")).toEqual([{ title: "Annonce : Nouvelle procédure de stérilisation", body: "À lire avant lundi." }]);
+  });
+});

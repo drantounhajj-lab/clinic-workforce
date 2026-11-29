@@ -24,7 +24,7 @@ VITE_SUPABASE_URL=http://localhost:54321 VITE_SUPABASE_PUBLISHABLE_KEY=local-ano
 cd e2e   # in order, on a fresh backend:
 python3 manager_setup.py && python3 manager_people.py && python3 manager_schedule.py \
   && python3 manager_schedule2.py && python3 manager_payroll.py && python3 manager_part3.py \
-  && python3 manager_misc.py && python3 manager_phase2.py && python3 manager_nov28.py && node mobile_api.mjs
+  && python3 manager_misc.py && python3 manager_phase2.py && python3 manager_nov28.py && python3 manager_chat.py && node mobile_api.mjs
 ```
 
 The schedule scripts move their dates to the real next week, so they run on any day.

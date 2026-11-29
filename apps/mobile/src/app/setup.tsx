@@ -11,6 +11,10 @@ import { colors, radius, space } from "../theme";
 
 export default function SetupScreen() {
   const { t, lang, setLang, me, session, locations, employments, can, reload } = useSession();
+  const [chatPush, setChatPush] = useState(true);
+  useEffect(() => {
+    supabase.rpc("my_notification_settings").then(({ data }) => data && setChatPush(data.chat_push !== false));
+  }, []);
   const [prefs, setPrefs] = useState<SyncPrefs | null>(null);
   const [syncMsg, setSyncMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [syncing, setSyncing] = useState(false);
@@ -170,6 +174,24 @@ export default function SetupScreen() {
           {syncMsg && <Text style={{ color: syncMsg.ok ? colors.ok : colors.error }}>{syncMsg.text}</Text>}
         </Card>
       )}
+
+      <Card>
+        <View style={styles.switchRow}>
+          <View style={styles.switchText}>
+            <Text style={styles.option}>{t.chatNotifications}</Text>
+            <Muted small>{t.chatNotificationsHint}</Muted>
+          </View>
+          <Switch
+            value={chatPush}
+            onValueChange={async (v) => {
+              setChatPush(v);
+              const { data } = await supabase.rpc("set_notification_settings", { p_chat_push: v });
+              if (!data?.ok) setChatPush(!v);
+            }}
+            accessibilityLabel={t.chatNotifications}
+          />
+        </View>
+      </Card>
 
       <Card>
         <Label>{t.pinTitle}</Label>
