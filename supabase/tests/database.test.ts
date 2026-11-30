@@ -328,6 +328,13 @@ describe("App Review demo account (supabase/snippets/review-account.sql)", () =>
     const shifts = await db.as(reviewer, "select id from public.shifts");
     expect(shifts).toHaveLength(20);
     const [loc] = await db.as<{ id: string }>(reviewer, "update public.locations set latitude = 37.3349, longitude = -122.009 returning id");
+    // Same result at any time of day: put the demo shift nearest to now in progress (at night the next
+    // morning's shift would otherwise make the punch "too early").
+    await db.admin(
+      `update public.shifts set starts_at = now() - interval '1 hour', ends_at = now() + interval '7 hours'
+       where id = (select s.id from public.shifts s join public.locations l on l.id = s.location_id
+                   where l.name = 'Demo Clinic' order by abs(extract(epoch from s.starts_at - now())) limit 1)`,
+    );
     const punch = await db.rpc(reviewer, "punch_with_location", [loc.id, 37.335, -122.0091, 10]);
     expect(punch).toMatchObject({ accepted: true });
     // Running it twice is refused
