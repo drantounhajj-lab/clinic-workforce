@@ -1,4 +1,5 @@
 import NetInfo, { NetInfoStateType } from "@react-native-community/netinfo";
+import Constants from "expo-constants";
 import * as Location from "expo-location";
 import { useEffect, useState } from "react";
 import { ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
@@ -147,6 +148,7 @@ export default function SetupScreen() {
         </Text>
         <Muted>{session?.user.email}</Muted>
         <Button title={t.signOut} onPress={signOut} />
+        <Muted small>{t.appVersion(Constants.expoConfig?.version ?? "?", Constants.platform?.ios?.buildNumber ?? Constants.platform?.android?.versionCode ?? null)}</Muted>
       </Card>
 
       {prefs && (
