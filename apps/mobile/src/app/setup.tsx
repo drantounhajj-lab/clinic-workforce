@@ -25,6 +25,8 @@ export default function SetupScreen() {
   const [busy, setBusy] = useState<string | null>(null);
   const [messages, setMessages] = useState<Record<string, string>>({});
   const managed = locations.filter((l) => can(l, "clinics"));
+  // Only people who can pair clinic iPads see the kiosk option.
+  const canKiosk = locations.some((l) => can(l, "kiosks"));
 
   useEffect(() => {
     loadPrefs().then(setPrefs);
@@ -230,20 +232,22 @@ export default function SetupScreen() {
         </Card>
       )}
 
-      <Card>
-        <Label>{t.kioskTitle}</Label>
-        <Muted small>{t.kioskHint}</Muted>
-        <Button
-          variant="dark"
-          title={t.setUpKiosk}
-          onPress={async () => {
-            await unregisterPush();
-            await clearShiftSync();
-            await supabase.auth.signOut();
-            await supabase.auth.signInAnonymously();
-          }}
-        />
-      </Card>
+      {canKiosk && (
+        <Card>
+          <Label>{t.kioskTitle}</Label>
+          <Muted small>{t.kioskHint}</Muted>
+          <Button
+            variant="dark"
+            title={t.setUpKiosk}
+            onPress={async () => {
+              await unregisterPush();
+              await clearShiftSync();
+              await supabase.auth.signOut();
+              await supabase.auth.signInAnonymously();
+            }}
+          />
+        </Card>
+      )}
     </ScrollView>
   );
 }

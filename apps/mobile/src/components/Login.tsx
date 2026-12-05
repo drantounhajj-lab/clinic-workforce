@@ -60,14 +60,6 @@ export function Login() {
     if (err) setError(t.wrongPassword);
   }
 
-  async function startKiosk() {
-    setBusy(true);
-    setError("");
-    const { error: err } = await supabase.auth.signInAnonymously();
-    setBusy(false);
-    if (err) setError(netText(err.message));
-  }
-
   return (
     <SafeAreaView style={styles.safe}>
       <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={{ flex: 1 }}>
@@ -150,7 +142,6 @@ export function Login() {
               </>
             )}
           </Card>
-          <Button variant="ghost" title={t.setUpKiosk} onPress={startKiosk} />
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>

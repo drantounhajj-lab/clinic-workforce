@@ -108,7 +108,7 @@ const en = {
   noClinics: "No clinics yet. Add one in Clinics.",
   // Kiosks
   pairTitle: "Pair a clinic iPad",
-  pairHint: "On the iPad, open the app and tap \"Set up this device as a clinic iPad\" (sign-in screen, or Setup). Enter the 6-digit code it shows.",
+  pairHint: "On the iPad, sign in to the app with a manager account, then Settings → \"Set up this device as a clinic iPad\". Enter the 6-digit code it shows.",
   pairCode: "Code shown on the iPad",
   deviceName: "Name",
   pair: "Pair",
@@ -521,7 +521,7 @@ const fr: typeof en = {
   declined: "Refusé",
   noClinics: "Aucune clinique. Ajoutez-en une dans Cliniques.",
   pairTitle: "Jumeler un iPad de clinique",
-  pairHint: "Sur l'iPad, ouvrez l'application et touchez « Configurer cet appareil comme iPad de clinique » (écran de connexion ou Réglages). Entrez le code à 6 chiffres affiché.",
+  pairHint: "Sur l'iPad, connectez-vous à l'application avec un compte de gestionnaire, puis Réglages → « Configurer cet appareil comme iPad de clinique ». Entrez le code à 6 chiffres affiché.",
   pairCode: "Code affiché sur l'iPad",
   deviceName: "Nom",
   pair: "Jumeler",

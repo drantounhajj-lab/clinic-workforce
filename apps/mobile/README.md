@@ -11,7 +11,7 @@ Expo / React Native app, SDK 57. Version 0.3: connected to the Supabase backend.
 - **Calendar and reminders** (Setup, opt-in): keeps a "Clinic Workforce" calendar on the phone with each shift and the clinic address, and schedules a local notification before each shift (30 min, 1 h, 2 h or the day before). Updated whenever the app opens.
 - **Setup:** language, sign out, your personal 4–6 digit PIN for the clinic iPad.
 - **Manager tools** (clinic managers and owners only): save a clinic's real location and its Wi-Fi while standing inside it.
-- **Clinic iPad (kiosk):** "Set up this device as a clinic iPad" on the sign-in screen shows a pairing code. A manager enters it in the manager web page (Kiosks) to attach the iPad to a clinic. The iPad then shows the rotating QR code and a PIN pad. Hold the clinic name for 3 seconds to leave kiosk mode.
+- **Clinic iPad (kiosk):** A manager signs in on the iPad, then Settings → "Set up this device as a clinic iPad" shows a pairing code (staff accounts don't see this option). A manager enters it in the manager web page (Kiosks) to attach the iPad to a clinic. The iPad then shows the rotating QR code and a PIN pad. Hold the clinic name for 3 seconds to leave kiosk mode.
 - French and English.
 
 Shared logic comes from `../../packages` (time clock, labour rules) through `metro.config.js`.
