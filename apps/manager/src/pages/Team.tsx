@@ -828,18 +828,32 @@ interface Lesson {
 }
 interface QuizQuestion {
   id: string;
+  type?: "single" | "multi" | "truefalse";
   question: string;
   choices: string[];
-  answer: number;
+  answer?: number | null;
+  answers?: number[] | null;
+  explanation?: string | null;
+  image_path?: string | null;
 }
 interface Course {
   id: string;
+  kind: "course" | "quiz";
   title: string;
   description: string | null;
   lessons: Lesson[];
   quiz: QuizQuestion[];
   pass_percent: number;
   active: boolean;
+  review_status: "pending" | "published" | "rejected";
+  open_to_audience: boolean;
+  location_ids: string[] | null;
+  job_role_ids: string[] | null;
+  draw_count: number | null;
+  max_attempts: number | null;
+  retry_wait_hours: number;
+  repeat_months: number | null;
+  created_by: string | null;
 }
 interface Progress {
   course_id: string;
@@ -853,6 +867,13 @@ interface Assignment {
   person_id: string;
   due_date: string | null;
 }
+interface QuizResults {
+  people: { person_id: string; name: string; attempts: number; best_score: number | null; passed_at: string | null }[];
+  questions: { id: string; question: string; answered: number; wrong: number }[];
+}
+type CourseDraft = Omit<Course, "id" | "review_status" | "created_by"> & { id: string | null; files: Record<string, File>; images: Record<string, File> };
+
+const numOrNull = (v: string) => (v.trim() === "" ? null : Math.max(0, Math.round(Number(v)) || 0) || null);
 
 function Training() {
   const { t, data, locationsWith } = useSession();
@@ -861,13 +882,14 @@ function Training() {
   const [list, setList] = useState<Course[]>([]);
   const [assignments, setAssignments] = useState<Assignment[]>([]);
   const [progress, setProgress] = useState<Progress[]>([]);
-  const [edit, setEdit] = useState<(Omit<Course, "id"> & { id: string | null; files: Record<string, File> }) | null>(null);
+  const [edit, setEdit] = useState<CourseDraft | null>(null);
   const [assigning, setAssigning] = useState<{ courseId: string; people: string[]; due: string } | null>(null);
+  const [results, setResults] = useState<{ courseId: string; data: QuizResults } | null>(null);
   const [msg, setMsg] = useState("");
   const [error, setError] = useState("");
   const load = useCallback(async () => {
     const [c, a, p] = await Promise.all([
-      supabase.from("courses").select("*").order("title"),
+      supabase.from("courses").select("*").eq("review_status", "published").order("title"),
       supabase.from("course_assignments").select("course_id, person_id, due_date"),
       supabase.from("course_progress").select("course_id, person_id, completed_lessons, best_score, passed_at"),
     ]);
@@ -885,32 +907,84 @@ function Training() {
     .filter((p) => data.employments.some((e) => e.person_id === p.id && e.employment_locations.some((x) => mine.has(x.location_id))))
     .sort((a, b) => personName(a).localeCompare(personName(b)));
 
+  const blank = (kind: "course" | "quiz"): CourseDraft => ({
+    id: null,
+    kind,
+    title: "",
+    description: "",
+    lessons: [],
+    quiz: kind === "quiz" ? [{ id: newId(), type: "single", question: "", choices: ["", ""], answer: 0 }] : [],
+    pass_percent: 80,
+    active: true,
+    open_to_audience: false,
+    location_ids: [],
+    job_role_ids: [],
+    draw_count: null,
+    max_attempts: null,
+    retry_wait_hours: 0,
+    repeat_months: null,
+    files: {},
+    images: {},
+  });
+
+  const cleanQuiz = (qs: QuizQuestion[]) =>
+    qs
+      .filter((q) => q.question.trim() && q.choices.filter((c) => c.trim()).length >= 2)
+      .map((q) => {
+        const choices = q.choices.map((c) => c.trim()).filter(Boolean);
+        const type = q.type ?? "single";
+        return {
+          id: q.id,
+          type,
+          question: q.question.trim(),
+          choices,
+          answer: type === "multi" ? null : Math.min(Math.max(0, q.answer ?? 0), choices.length - 1),
+          answers: type === "multi" ? [...new Set((q.answers ?? []).filter((i) => i >= 0 && i < choices.length))].sort() : null,
+          explanation: q.explanation?.trim() || null,
+          image_path: q.image_path ?? null,
+        };
+      });
+
   async function save() {
     if (!edit) return;
     setError("");
     try {
       const row = {
+        kind: edit.kind,
         title: edit.title.trim(),
         description: edit.description?.trim() || null,
         pass_percent: edit.pass_percent,
-        quiz: edit.quiz
-          .filter((q) => q.question.trim() && q.choices.filter((c) => c.trim()).length >= 2)
-          .map((q) => ({ ...q, choices: q.choices.map((c) => c.trim()).filter(Boolean) })),
+        quiz: cleanQuiz(edit.quiz),
         lessons: edit.lessons.filter((l) => l.title.trim()),
+        open_to_audience: edit.open_to_audience,
+        location_ids: edit.location_ids?.length ? edit.location_ids : null,
+        job_role_ids: edit.job_role_ids?.length ? edit.job_role_ids : null,
+        draw_count: edit.draw_count,
+        max_attempts: edit.max_attempts,
+        retry_wait_hours: edit.retry_wait_hours,
+        repeat_months: edit.repeat_months,
       };
       let id = edit.id;
       if (id) must(await supabase.from("courses").update(row).eq("id", id));
       else id = (must(await supabase.from("courses").insert(row).select("id").single()) as { id: string }).id;
-      // Files for "file" lessons, stored under the course
+      // Files for "file" lessons and question pictures, stored under the course
       const lessons = [...row.lessons];
-      for (const [lessonId, file] of Object.entries(edit.files)) {
+      const quiz = [...row.quiz];
+      const upload = async (file: File) => {
         const path = `${data!.me.account_id}/courses/${id}/${Date.now()}-${safeName(file.name)}`;
         const up = await supabase.storage.from("workforce").upload(path, file, { contentType: file.type || undefined });
         if (up.error) throw up.error;
+        return path;
+      };
+      for (const [lessonId, file] of Object.entries(edit.files)) {
         const i = lessons.findIndex((l) => l.id === lessonId);
-        if (i >= 0) lessons[i] = { ...lessons[i], path, file_name: file.name };
+        if (i >= 0) lessons[i] = { ...lessons[i], path: await upload(file), file_name: file.name };
       }
-      if (Object.keys(edit.files).length) must(await supabase.from("courses").update({ lessons }).eq("id", id));
+      for (const [qId, file] of Object.entries(edit.images)) {
+        const i = quiz.findIndex((q) => q.id === qId);
+        if (i >= 0) quiz[i] = { ...quiz[i], image_path: await upload(file) };
+      }
+      if (Object.keys(edit.files).length || Object.keys(edit.images).length) must(await supabase.from("courses").update({ lessons, quiz }).eq("id", id));
       setEdit(null);
       await load();
     } catch (e) {
@@ -927,21 +1001,31 @@ function Training() {
     await load();
   }
 
+  async function showResults(courseId: string) {
+    if (results?.courseId === courseId) return setResults(null);
+    const { data: res, error: err } = await supabase.rpc("quiz_results", { p_course_id: courseId });
+    if (err || !res?.ok) return setError(err ? friendly(err, t) : t.error);
+    setResults({ courseId, data: res as QuizResults });
+  }
+
   const setLesson = (i: number, patch: Partial<Lesson>) => edit && setEdit({ ...edit, lessons: edit.lessons.map((l, j) => (j === i ? { ...l, ...patch } : l)) });
   const setQ = (i: number, patch: Partial<QuizQuestion>) => edit && setEdit({ ...edit, quiz: edit.quiz.map((q, j) => (j === i ? { ...q, ...patch } : q)) });
 
   return (
     <div className="stack">
       <div className="row">
-        <button type="button" className="primary" onClick={() => setEdit({ id: null, title: "", description: "", lessons: [], quiz: [], pass_percent: 80, active: true, files: {} })}>
+        <button type="button" className="primary" onClick={() => setEdit(blank("course"))}>
           {tt.newCourse}
+        </button>
+        <button type="button" onClick={() => setEdit(blank("quiz"))}>
+          {tt.newQuiz}
         </button>
       </div>
       {msg && <p className="notice">{msg}</p>}
       {error && <p className="error">{error}</p>}
       {edit && (
         <div className="card stack">
-          <h2>{edit.id ? edit.title : tt.newCourse}</h2>
+          <h2>{edit.id ? edit.title : edit.kind === "quiz" ? tt.newQuiz : tt.newCourse}</h2>
           <div className="grid2">
             <label className="field" htmlFor="c-title">
               <span>{tt.title}</span>
@@ -956,76 +1040,180 @@ function Training() {
             <span>{tt.description}</span>
             <input id="c-desc" maxLength={2000} value={edit.description ?? ""} onChange={(e) => setEdit({ ...edit, description: e.target.value })} />
           </label>
-          <strong className="small">{tt.lessons}</strong>
-          {edit.lessons.map((l, i) => (
-            <div key={l.id} className="row wrap top question-row">
-              <label className="field grow">
-                <span>
-                  {i + 1}. {tt.lessonTitle}
-                </span>
-                <input value={l.title} maxLength={150} onChange={(e) => setLesson(i, { title: e.target.value })} />
-              </label>
-              <label className="field">
-                <span>{tt.type}</span>
-                <select value={l.kind} onChange={(e) => setLesson(i, { kind: e.target.value as Lesson["kind"] })}>
-                  {Object.entries(tt.lessonKinds).map(([k, v]) => (
-                    <option key={k} value={k}>
-                      {v}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {l.kind === "text" && (
-                <label className="field grow">
-                  <span>{tt.body}</span>
-                  <textarea rows={4} value={l.body ?? ""} onChange={(e) => setLesson(i, { body: e.target.value })} />
-                </label>
-              )}
-              {l.kind === "link" && (
-                <label className="field grow">
-                  <span>{tt.url}</span>
-                  <input type="url" value={l.url ?? ""} onChange={(e) => setLesson(i, { url: e.target.value })} />
-                </label>
-              )}
-              {l.kind === "file" && (
-                <label className="field">
-                  <span>{l.file_name ?? tt.file}</span>
-                  <input type="file" onChange={(e) => e.target.files?.[0] && setEdit({ ...edit, files: { ...edit.files, [l.id]: e.target.files[0] } })} />
-                </label>
-              )}
-              <button type="button" className="link small" onClick={() => setEdit({ ...edit, lessons: edit.lessons.filter((_, j) => j !== i) })}>
-                {tt.remove}
+          {edit.kind === "course" && (
+            <>
+              <strong className="small">{tt.lessons}</strong>
+              {edit.lessons.map((l, i) => (
+                <div key={l.id} className="row wrap top question-row">
+                  <label className="field grow">
+                    <span>
+                      {i + 1}. {tt.lessonTitle}
+                    </span>
+                    <input value={l.title} maxLength={150} onChange={(e) => setLesson(i, { title: e.target.value })} />
+                  </label>
+                  <label className="field">
+                    <span>{tt.type}</span>
+                    <select value={l.kind} onChange={(e) => setLesson(i, { kind: e.target.value as Lesson["kind"] })}>
+                      {Object.entries(tt.lessonKinds).map(([k, v]) => (
+                        <option key={k} value={k}>
+                          {v}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {l.kind === "text" && (
+                    <label className="field grow">
+                      <span>{tt.body}</span>
+                      <textarea rows={4} value={l.body ?? ""} onChange={(e) => setLesson(i, { body: e.target.value })} />
+                    </label>
+                  )}
+                  {l.kind === "link" && (
+                    <label className="field grow">
+                      <span>{tt.url}</span>
+                      <input type="url" value={l.url ?? ""} onChange={(e) => setLesson(i, { url: e.target.value })} />
+                    </label>
+                  )}
+                  {l.kind === "file" && (
+                    <label className="field">
+                      <span>{l.file_name ?? tt.file}</span>
+                      <input type="file" onChange={(e) => e.target.files?.[0] && setEdit({ ...edit, files: { ...edit.files, [l.id]: e.target.files[0] } })} />
+                    </label>
+                  )}
+                  <button type="button" className="link small" onClick={() => setEdit({ ...edit, lessons: edit.lessons.filter((_, j) => j !== i) })}>
+                    {tt.remove}
+                  </button>
+                </div>
+              ))}
+              <button type="button" className="link small" onClick={() => setEdit({ ...edit, lessons: [...edit.lessons, { id: newId(), title: "", kind: "text", body: "" }] })}>
+                + {tt.addLesson}
               </button>
-            </div>
-          ))}
-          <button type="button" className="link small" onClick={() => setEdit({ ...edit, lessons: [...edit.lessons, { id: newId(), title: "", kind: "text", body: "" }] })}>
-            + {tt.addLesson}
-          </button>
+            </>
+          )}
           <strong className="small">{tt.quiz}</strong>
-          {edit.quiz.map((q, i) => (
-            <div key={q.id} className="row wrap top question-row">
-              <label className="field grow">
-                <span>
-                  {i + 1}. {tt.question}
-                </span>
-                <input value={q.question} maxLength={300} onChange={(e) => setQ(i, { question: e.target.value })} />
-              </label>
-              <label className="field">
-                <span>{tt.choices}</span>
-                <textarea rows={3} value={q.choices.join("\n")} onChange={(e) => setQ(i, { choices: e.target.value.split("\n") })} />
-              </label>
-              <label className="field">
-                <span>{tt.correct}</span>
-                <input type="number" min={1} max={Math.max(1, q.choices.length)} value={q.answer + 1} onChange={(e) => setQ(i, { answer: Math.max(0, Number(e.target.value) - 1) })} />
-              </label>
-              <button type="button" className="link small" onClick={() => setEdit({ ...edit, quiz: edit.quiz.filter((_, j) => j !== i) })}>
-                {tt.remove}
-              </button>
-            </div>
-          ))}
-          <button type="button" className="link small" onClick={() => setEdit({ ...edit, quiz: [...edit.quiz, { id: newId(), question: "", choices: ["", ""], answer: 0 }] })}>
+          {edit.quiz.map((q, i) => {
+            const type = q.type ?? "single";
+            return (
+              <div key={q.id} className="stack-sm question-row">
+                <div className="row wrap top">
+                  <label className="field grow">
+                    <span>
+                      {i + 1}. {tt.question}
+                    </span>
+                    <input value={q.question} maxLength={300} onChange={(e) => setQ(i, { question: e.target.value })} />
+                  </label>
+                  <label className="field">
+                    <span>{tt.questionType}</span>
+                    <select
+                      value={type}
+                      onChange={(e) => {
+                        const next = e.target.value as QuizQuestion["type"];
+                        setQ(i, next === "truefalse" ? { type: next, choices: [...tt.trueFalse], answer: 0 } : { type: next, answers: next === "multi" ? [] : null });
+                      }}
+                    >
+                      {Object.entries(tt.qTypes).map(([k, v]) => (
+                        <option key={k} value={k}>
+                          {v}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                <div className="row wrap top">
+                  {type !== "truefalse" && (
+                    <label className="field">
+                      <span>{tt.choices}</span>
+                      <textarea rows={3} value={q.choices.join("\n")} onChange={(e) => setQ(i, { choices: e.target.value.split("\n") })} />
+                    </label>
+                  )}
+                  {type === "single" && (
+                    <label className="field">
+                      <span>{tt.correct}</span>
+                      <input type="number" min={1} max={Math.max(1, q.choices.length)} value={(q.answer ?? 0) + 1} onChange={(e) => setQ(i, { answer: Math.max(0, Number(e.target.value) - 1) })} />
+                    </label>
+                  )}
+                  {type === "multi" && (
+                    <label className="field">
+                      <span>{tt.correctMulti}</span>
+                      <input
+                        defaultValue={(q.answers ?? []).map((x) => x + 1).join(",")}
+                        onChange={(e) =>
+                          setQ(i, {
+                            answers: e.target.value
+                              .split(/[,\s]+/)
+                              .map((x) => Number(x) - 1)
+                              .filter((x) => Number.isInteger(x) && x >= 0),
+                          })
+                        }
+                      />
+                    </label>
+                  )}
+                  {type === "truefalse" && (
+                    <label className="field">
+                      <span>{tt.correct}</span>
+                      <select value={q.answer ?? 0} onChange={(e) => setQ(i, { answer: Number(e.target.value) })}>
+                        {q.choices.map((c, ci) => (
+                          <option key={ci} value={ci}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  <label className="field grow">
+                    <span>{tt.explanation}</span>
+                    <input maxLength={500} value={q.explanation ?? ""} onChange={(e) => setQ(i, { explanation: e.target.value })} />
+                  </label>
+                  <label className="field">
+                    <span>
+                      {tt.image}
+                      {q.image_path ? ` · ${tt.hasImage}` : ""}
+                    </span>
+                    <input type="file" accept="image/*" onChange={(e) => e.target.files?.[0] && setEdit({ ...edit, images: { ...edit.images, [q.id]: e.target.files[0] } })} />
+                  </label>
+                  <button type="button" className="link small" onClick={() => setEdit({ ...edit, quiz: edit.quiz.filter((_, j) => j !== i) })}>
+                    {tt.remove}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+          <button type="button" className="link small" onClick={() => setEdit({ ...edit, quiz: [...edit.quiz, { id: newId(), type: "single", question: "", choices: ["", ""], answer: 0 }] })}>
             + {tt.addQuizQuestion}
           </button>
+          {edit.quiz.length > 0 && (
+            <>
+              <strong className="small">{tt.settings}</strong>
+              <div className="grid2">
+                <label className="field" htmlFor="c-draw">
+                  <span>{tt.drawCount}</span>
+                  <input id="c-draw" type="number" min={1} value={edit.draw_count ?? ""} onChange={(e) => setEdit({ ...edit, draw_count: numOrNull(e.target.value) })} />
+                </label>
+                <label className="field" htmlFor="c-max">
+                  <span>{tt.maxAttempts}</span>
+                  <input id="c-max" type="number" min={1} max={20} value={edit.max_attempts ?? ""} onChange={(e) => setEdit({ ...edit, max_attempts: numOrNull(e.target.value) })} />
+                </label>
+                <label className="field" htmlFor="c-wait">
+                  <span>{tt.retryWait}</span>
+                  <input id="c-wait" type="number" min={0} max={720} value={edit.retry_wait_hours} onChange={(e) => setEdit({ ...edit, retry_wait_hours: Math.min(720, Math.max(0, Number(e.target.value) || 0)) })} />
+                </label>
+                <label className="field" htmlFor="c-repeat">
+                  <span>{tt.repeatMonths}</span>
+                  <input id="c-repeat" type="number" min={1} max={60} value={edit.repeat_months ?? ""} onChange={(e) => setEdit({ ...edit, repeat_months: numOrNull(e.target.value) })} />
+                </label>
+              </div>
+            </>
+          )}
+          <label className="check">
+            <input type="checkbox" checked={edit.open_to_audience} onChange={(e) => setEdit({ ...edit, open_to_audience: e.target.checked })} />
+            <span>{tt.openToAudience}</span>
+          </label>
+          {edit.open_to_audience && (
+            <AudiencePicker
+              withEmployers={false}
+              value={{ company_ids: [], location_ids: edit.location_ids ?? [], job_role_ids: edit.job_role_ids ?? [] }}
+              onChange={(a) => setEdit({ ...edit, location_ids: a.location_ids, job_role_ids: a.job_role_ids })}
+            />
+          )}
           <div className="row">
             <button type="button" className="primary" disabled={!edit.title.trim()} onClick={save}>
               {tt.save}
@@ -1039,22 +1227,83 @@ function Training() {
       {list.length === 0 && <p className="muted">{tt.noCourses}</p>}
       {list.map((c) => {
         const who = assignments.filter((a) => a.course_id === c.id);
+        const employeeAuthor = c.kind === "quiz" && c.created_by && !data.roles.some((r) => r.person_id === c.created_by) ? personName(data.persons.find((p) => p.id === c.created_by)) : "";
         return (
           <article key={c.id} className="card stack">
             <div className="row spread">
-              <strong>{c.title}</strong>
+              <strong>
+                {c.title}
+                <span className="pill muted-pill">{c.kind === "quiz" ? tt.kindQuiz : tt.kindCourse}</span>
+                {employeeAuthor && <span className="small muted"> · {tt.employeeQuiz(employeeAuthor)}</span>}
+              </strong>
               <span className="small muted">
-                {c.lessons.length} {tt.lessons.toLowerCase()} · {c.quiz.length} {tt.quiz.toLowerCase()} · {c.pass_percent} %
+                {c.kind === "course" ? `${c.lessons.length} ${tt.lessons.toLowerCase()} · ` : ""}
+                {c.quiz.length} {tt.quiz.toLowerCase()} · {c.pass_percent} %{c.repeat_months ? ` · ↻ ${c.repeat_months}` : ""}
               </span>
             </div>
             <div className="row wrap">
-              <button type="button" className="link" onClick={() => setEdit({ ...c, files: {} })}>
+              <button
+                type="button"
+                className="link"
+                onClick={() =>
+                  setEdit({
+                    ...c,
+                    location_ids: c.location_ids ?? [],
+                    job_role_ids: c.job_role_ids ?? [],
+                    files: {},
+                    images: {},
+                  })
+                }
+              >
                 {tt.edit}
               </button>
               <button type="button" className="link" onClick={() => setAssigning({ courseId: c.id, people: [], due: "" })}>
                 {tt.assign}
               </button>
+              {c.quiz.length > 0 && (
+                <button type="button" className="link" onClick={() => showResults(c.id)}>
+                  {results?.courseId === c.id ? tt.hideResults : tt.results}
+                </button>
+              )}
             </div>
+            {results?.courseId === c.id && (
+              <div className="subcard stack-sm">
+                {results.data.people.length === 0 ? (
+                  <p className="muted small">{tt.noAttempts}</p>
+                ) : (
+                  <>
+                    <table className="table small">
+                      <thead>
+                        <tr>
+                          <th />
+                          <th>{tt.attemptsCol}</th>
+                          <th>{tt.bestCol}</th>
+                          <th>{tt.passedCol}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {results.data.people.map((r) => (
+                          <tr key={r.person_id}>
+                            <td>{r.name}</td>
+                            <td>{r.attempts}</td>
+                            <td>{r.best_score != null ? `${r.best_score} %` : ""}</td>
+                            <td>{r.passed_at ? fmt.date(r.passed_at) : ""}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    <strong className="small">{tt.hardest}</strong>
+                    {results.data.questions
+                      .filter((q) => q.answered > 0)
+                      .map((q) => (
+                        <span key={q.id} className="small">
+                          {q.question} · {tt.wrongRate(q.wrong, q.answered)}
+                        </span>
+                      ))}
+                  </>
+                )}
+              </div>
+            )}
             {assigning?.courseId === c.id && (
               <div className="stack-sm">
                 <strong className="small">{tt.assignTo}</strong>

@@ -10,6 +10,7 @@ import { Timesheets } from "./pages/Timesheets";
 import { Roles } from "./pages/Roles";
 import { Overview } from "./pages/Overview";
 import { Team } from "./pages/Team";
+import { Hr } from "./pages/Hr";
 import { Messages } from "./pages/Messages";
 import { Schedule } from "./pages/Schedule";
 import { Swaps } from "./pages/Swaps";
@@ -17,8 +18,8 @@ import { personName, SessionProvider, useSession } from "./session";
 import { type Permission, supabase } from "./supabase";
 import "./styles.css";
 
-type Page = "schedule" | "overview" | "swaps" | "requests" | "messages" | "timesheets" | "team" | "employees" | "roles" | "clinics" | "kiosks" | "punches";
-const PAGES: Page[] = ["schedule", "overview", "swaps", "requests", "messages", "timesheets", "team", "employees", "roles", "clinics", "kiosks", "punches"];
+type Page = "schedule" | "overview" | "swaps" | "requests" | "messages" | "timesheets" | "team" | "hr" | "employees" | "roles" | "clinics" | "kiosks" | "punches";
+const PAGES: Page[] = ["schedule", "overview", "swaps", "requests", "messages", "timesheets", "team", "hr", "employees", "roles", "clinics", "kiosks", "punches"];
 
 function pageFromHash(): Page | null {
   const h = window.location.hash.replace("#", "") as Page;
@@ -80,7 +81,24 @@ function Shell() {
     return () => window.clearInterval(timer);
   }, [canRequests, countRequests]);
 
+  const canHr = visiblePages.includes("hr");
+  const [hrToDo, setHrToDo] = useState(0);
+  const countHr = useCallback(async () => {
+    const [people, quizzes] = await Promise.all([supabase.rpc("hr_people"), supabase.rpc("quizzes_to_review")]);
+    const files = ((people.data as { to_review: number }[]) ?? []).reduce((n, p) => n + (p.to_review ?? 0), 0);
+    setHrToDo(files + (((quizzes.data as unknown[]) ?? []).length));
+  }, []);
+  useEffect(() => {
+    if (!canHr) return;
+    countHr();
+    const timer = window.setInterval(countHr, 60_000);
+    return () => window.clearInterval(timer);
+  }, [canHr, countHr]);
+
   const page: Page | undefined = hashPage && visiblePages.includes(hashPage) ? hashPage : visiblePages[0];
+  useEffect(() => {
+    if (page === "hr") countHr();
+  }, [page, countHr]);
 
   const langToggle = (
     <div className="lang" role="group" aria-label="Language">
@@ -160,6 +178,7 @@ function Shell() {
               {p === "swaps" && pendingSwaps > 0 && <span className="badge">{pendingSwaps}</span>}
               {p === "requests" && pendingRequests > 0 && <span className="badge">{pendingRequests}</span>}
               {p === "messages" && unreadChat > 0 && <span className="badge">{unreadChat}</span>}
+              {p === "hr" && hrToDo > 0 && <span className="badge">{hrToDo}</span>}
             </a>
           ))}
         </nav>
@@ -173,6 +192,7 @@ function Shell() {
         {page === "schedule" && <Schedule />}
         {page === "overview" && <Overview />}
         {page === "team" && <Team />}
+        {page === "hr" && <Hr onChange={countHr} />}
         {page === "swaps" && <Swaps onChange={countSwaps} />}
         {page === "requests" && <Requests onChange={countRequests} />}
         {page === "messages" && <Messages onChange={countChat} />}
@@ -199,6 +219,7 @@ function useShellState() {
     timesheets: has("punches"),
     employees: has("employees") || s.isOwner,
     team: has("employees") || s.isOwner,
+    hr: has("hr") || s.isOwner,
     roles: s.isFullManager,
     clinics: has("clinics") || has("schedule") || (s.data?.companies ?? []).some((c) => s.managesCompany(c.id)) || s.isOwner,
     kiosks: has("kiosks"),

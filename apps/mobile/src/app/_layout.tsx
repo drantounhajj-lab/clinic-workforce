@@ -9,6 +9,7 @@ import { Login } from "../components/Login";
 import { Button, Card, Muted } from "../components/ui";
 import { SessionProvider, useSession } from "../session";
 import { useChatBadge } from "../chatBadge";
+import { useHrBadge } from "../hrBadge";
 import * as Notifications from "expo-notifications";
 import { router } from "expo-router";
 import { registerForPush } from "../push";
@@ -45,7 +46,11 @@ function ShiftSyncer() {
       if (type === "chat" && data?.conversation_id) router.navigate({ pathname: "/chat", params: { c: data.conversation_id } });
       else if (type === "announcement" || type === "chat") router.navigate("/chat");
       else if (type === "time_off" || type === "availability" || type === "punch_correction") router.navigate("/requests");
-      else if (type === "document" || type === "course" || type === "survey" || type === "form") router.navigate("/team");
+      else if (
+        type === "document" || type === "course" || type === "survey" || type === "form" || type === "quiz" || type === "hr_record" ||
+        type === "hr_expiring" || type === "evaluation" || type === "badge" || type === "kudos"
+      )
+        router.navigate("/team");
       else if (type === "punch") router.navigate("/");
       else if (type) router.navigate("/schedule");
     });
@@ -58,6 +63,7 @@ function ShiftSyncer() {
 function Gate() {
   const { t, ready, session, isAnonymous, me } = useSession();
   const chatBadge = useChatBadge(session && !isAnonymous ? me?.id : undefined);
+  const hrBadge = useHrBadge(session && !isAnonymous ? me?.id : undefined);
 
   if (!ready) {
     return (
@@ -103,7 +109,10 @@ function Gate() {
         options={{ title: t.tabs.chat, headerShown: false, tabBarBadge: chatBadge > 0 ? (chatBadge > 99 ? "99+" : chatBadge) : undefined, tabBarIcon: ({ color }) => <Icon name="chat" color={color} /> }}
       />
       <Tabs.Screen name="requests" options={{ title: t.tabs.requests, tabBarIcon: ({ color }) => <Icon name="requests" color={color} /> }} />
-      <Tabs.Screen name="team" options={{ title: t.tabs.team, tabBarIcon: ({ color }) => <Icon name="team" color={color} /> }} />
+      <Tabs.Screen
+        name="team"
+        options={{ title: t.tabs.team, tabBarBadge: hrBadge > 0 ? (hrBadge > 99 ? "99+" : hrBadge) : undefined, tabBarIcon: ({ color }) => <Icon name="team" color={color} /> }}
+      />
       <Tabs.Screen name="setup" options={{ title: t.tabs.setup, tabBarIcon: ({ color }) => <Icon name="setup" color={color} /> }} />
     </Tabs>
     </>

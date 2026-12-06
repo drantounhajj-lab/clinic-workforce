@@ -224,8 +224,8 @@ export function must<T>(res: { data: T | null; error: { message: string; code?: 
   return res.data as T;
 }
 
-export type Permission = "schedule" | "employees" | "punches" | "clinics" | "kiosks";
-export const PERMISSIONS: Permission[] = ["schedule", "employees", "punches", "clinics", "kiosks"];
+export type Permission = "schedule" | "employees" | "punches" | "clinics" | "kiosks" | "hr";
+export const PERMISSIONS: Permission[] = ["schedule", "employees", "punches", "clinics", "kiosks", "hr"];
 
 export interface JobRole {
   id: string;

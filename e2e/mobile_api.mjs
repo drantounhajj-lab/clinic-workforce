@@ -105,6 +105,35 @@ if (clinicChannel) {
 const photoPath = `${me.account_id}/forms/${me.id}/phone-${Date.now()}.jpg`;
 await check("photo upload from the phone (ArrayBuffer)", sb.storage.from("workforce").upload(photoPath, new Uint8Array([255, 216, 255, 224, 1, 2, 3]).buffer, { contentType: "image/jpeg" }));
 
+// ---- Phase 4 on the phone: my file, signing, evaluations, quizzes, badges, recognition
+console.log("Marie (my file, quizzes, badges)");
+await check("my_hr_todo", sb.rpc("my_hr_todo"));
+await check("my_records", sb.rpc("my_records"));
+await check("my_evaluations", sb.rpc("my_evaluations"));
+const licPath = `${me.account_id}/people/${me.id}/${Date.now()}-cpr.jpg`;
+await check("upload to my file (ArrayBuffer)", sb.storage.from("workforce").upload(licPath, new Uint8Array([255, 216, 255, 224, 9, 9]).buffer, { contentType: "image/jpeg" }));
+const sub = await check("submit_my_record", sb.rpc("submit_my_record", { p_category: "cpr", p_title: "Carte RCR 2027", p_storage_path: licPath, p_file_name: "cpr.jpg", p_mime_type: "image/jpeg", p_size_bytes: 6, p_expires_on: "2027-11-30" }));
+await check("my pending upload readable (signed link)", sb.storage.from("workforce").createSignedUrl(licPath, 600));
+const tonyHr = await client("tony@example.com");
+const toSign = await check("add_person_record (manager, to sign)", tonyHr.rpc("add_person_record", { p_person_id: me.id, p_category: "other", p_title: "Politique cellulaire", p_body: "Pas de cellulaire en salle de traitement.", p_requires_signature: true }));
+await check("sign_person_record", sb.rpc("sign_person_record", { p_id: toSign.id, p_name: "Marie Tremblay", p_signature: "M10 10 L50 60 L90 20", p_device: "ios 18", p_comment: null }));
+await check("review_person_record (manager)", tonyHr.rpc("review_person_record", { p_id: sub.id, p_approve: true, p_note: null, p_credential_id: null }));
+await check("my_courses (with quizzes)", sb.rpc("my_courses"));
+const myQuiz = await check("save_my_quiz", sb.rpc("save_my_quiz", { p_id: null, p_title: "Quiz du téléphone", p_description: null, p_questions: [{ id: "a", type: "truefalse", question: "Vrai ?", choices: ["Vrai", "Faux"], answer: 0, explanation: null }] }));
+await check("my_authored_quizzes", sb.rpc("my_authored_quizzes"));
+await check("review_quiz (manager)", tonyHr.rpc("review_quiz", { p_id: myQuiz.id, p_approve: true, p_note: null }));
+const started = await check("start_quiz", sb.rpc("start_quiz", { p_course_id: myQuiz.id }));
+await check("answer_quiz", sb.rpc("answer_quiz", { p_attempt_id: started.attempt_id, p_question_id: started.questions[0].id, p_answer: [0] }));
+await check("finish_quiz", sb.rpc("finish_quiz", { p_attempt_id: started.attempt_id }));
+await check("my_badges", sb.rpc("my_badges"));
+const coworkers = await check("kudos_people", sb.rpc("kudos_people"));
+if (coworkers?.length) await check("give_kudos", sb.rpc("give_kudos", { p_to: coworkers[0].id, p_kind: "team_spirit", p_note: "Merci!" }));
+else problems.push("Marie has no coworkers to recognize");
+await check("set_notification_settings (share badges off)", sb.rpc("set_notification_settings", { p_share_badges: false }));
+await check("set_notification_settings (share badges on)", sb.rpc("set_notification_settings", { p_share_badges: true }));
+const ns = await check("my_notification_settings", sb.rpc("my_notification_settings"));
+if (ns?.share_badges !== true || ns?.chat_push === undefined) problems.push(`notification settings: ${JSON.stringify(ns)}`);
+
 // ---- Tony on the phone (manager tools)
 console.log("Tony (manager tools)");
 const t = await client("tony@example.com");

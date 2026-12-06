@@ -8,13 +8,20 @@ import { useSession } from "../session";
 import { unregisterPush } from "../push";
 import { clearShiftSync, loadPrefs, REMINDER_CHOICES, type ReminderMinutes, removeCalendar, savePrefs, type SyncPrefs, syncShifts } from "../shiftSync";
 import { supabase } from "../supabase";
+import { useHrText } from "../hrI18n";
 import { colors, radius, space } from "../theme";
 
 export default function SetupScreen() {
   const { t, lang, setLang, me, session, locations, employments, can, reload } = useSession();
+  const h = useHrText();
   const [chatPush, setChatPush] = useState(true);
+  const [shareBadges, setShareBadges] = useState(true);
   useEffect(() => {
-    supabase.rpc("my_notification_settings").then(({ data }) => data && setChatPush(data.chat_push !== false));
+    supabase.rpc("my_notification_settings").then(({ data }) => {
+      if (!data) return;
+      setChatPush(data.chat_push !== false);
+      setShareBadges(data.share_badges !== false);
+    });
   }, []);
   const [prefs, setPrefs] = useState<SyncPrefs | null>(null);
   const [syncMsg, setSyncMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -193,6 +200,21 @@ export default function SetupScreen() {
               if (!data?.ok) setChatPush(!v);
             }}
             accessibilityLabel={t.chatNotifications}
+          />
+        </View>
+        <View style={styles.switchRow}>
+          <View style={styles.switchText}>
+            <Text style={styles.option}>{h.shareBadges}</Text>
+            <Muted small>{h.shareBadgesHint}</Muted>
+          </View>
+          <Switch
+            value={shareBadges}
+            onValueChange={async (v) => {
+              setShareBadges(v);
+              const { data } = await supabase.rpc("set_notification_settings", { p_share_badges: v });
+              if (!data?.ok) setShareBadges(!v);
+            }}
+            accessibilityLabel={h.shareBadges}
           />
         </View>
       </Card>

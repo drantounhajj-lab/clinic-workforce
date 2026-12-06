@@ -3,6 +3,11 @@ import * as ImagePicker from "expo-image-picker";
 import { useCallback, useState } from "react";
 import { Linking, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { DateTimeField } from "../components/DateTimeField";
+import { MyFile } from "../components/MyFile";
+import { QuizAuthor } from "../components/QuizAuthor";
+import { QuizRunner } from "../components/QuizRunner";
+import { requestHrRefresh } from "../hrBadge";
+import { useHrText } from "../hrI18n";
 import { Button, Card, Label, Muted, Result, Segmented, Tag } from "../components/ui";
 import { fmtDay } from "../format";
 import { useMyClinics, useSession } from "../session";
@@ -56,6 +61,7 @@ interface Lesson {
 }
 interface MyCourse {
   id: string;
+  kind: "course" | "quiz";
   title: string;
   description: string | null;
   pass_percent: number;
@@ -66,9 +72,15 @@ interface MyCourse {
   attempts: number;
   best_score: number | null;
   passed_at: string | null;
+  assigned: boolean;
+  question_count: number;
+  max_attempts: number | null;
+  due_again: boolean;
+  in_progress: boolean;
+  author: string | null;
 }
 
-type Section = "documents" | "forms" | "training" | "surveys";
+type Section = "file" | "documents" | "training" | "surveys";
 type Answers = Record<string, unknown>;
 
 const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -150,8 +162,12 @@ function Questions({ fields, answers, onChange, onPhoto }: { fields: Field[]; an
 
 export default function TeamScreen() {
   const { t, lang, me } = useSession();
+  const h = useHrText();
   const clinics = useMyClinics();
-  const [section, setSection] = useState<Section>("documents");
+  const [section, setSection] = useState<Section>("file");
+  const [scrollLocked, setScrollLocked] = useState(false);
+  const [quiz, setQuiz] = useState<{ id: string; title: string } | null>(null);
+  const [authoring, setAuthoring] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [docs, setDocs] = useState<MyDocument[]>([]);
   const [forms, setForms] = useState<FormTemplate[]>([]);
@@ -185,7 +201,7 @@ export default function TeamScreen() {
 
   const unread = docs.filter((d) => !d.opened_latest).length;
   const openSurveys = surveys.filter((s) => !s.answered).length;
-  const toDo = courses.filter((c) => !c.passed_at).length;
+  const toDo = courses.filter((c) => c.assigned && !c.passed_at).length;
 
   async function openDocument(d: MyDocument) {
     setBusy(d.id);
@@ -265,27 +281,17 @@ export default function TeamScreen() {
     if (updated && openCourse) setOpenCourse({ ...openCourse, c: updated });
   }
 
-  async function sendQuiz() {
-    if (!openCourse) return;
-    setBusy("quiz");
-    const { data, error } = await supabase.rpc("submit_quiz", { p_course_id: openCourse.c.id, p_answers: openCourse.quiz.map((x) => x ?? -1) });
-    setBusy(null);
-    if (error || !data?.ok) return setResult({ ok: false, text: error?.message ?? t.error });
-    setResult({ ok: data.passed, text: data.passed ? t.quizPassed(data.score) : t.quizFailed(data.score, data.pass_percent) });
-    if (data.passed) setOpenCourse(null);
-    load();
-  }
-
   return (
     <ScrollView
+      scrollEnabled={!scrollLocked}
       contentContainerStyle={styles.page}
       keyboardShouldPersistTaps="handled"
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={async () => { setRefreshing(true); await load(); setRefreshing(false); }} />}
     >
       <Segmented
         options={[
-          { value: "documents", label: `${t.docsTab}${unread ? ` (${unread})` : ""}` },
-          { value: "forms", label: t.formsTab },
+          { value: "file", label: h.fileTab },
+          { value: "documents", label: `${h.docsTab}${unread ? ` (${unread})` : ""}` },
           { value: "training", label: `${t.trainingTab}${toDo ? ` (${toDo})` : ""}` },
           { value: "surveys", label: `${t.surveysTab}${openSurveys ? ` (${openSurveys})` : ""}` },
         ]}
@@ -293,10 +299,14 @@ export default function TeamScreen() {
         onChange={(v) => {
           setSection(v as Section);
           setResult(null);
+          setQuiz(null);
+          setAuthoring(false);
           load();
         }}
       />
       {result && <Result ok={result.ok} title={result.text} />}
+
+      {section === "file" && <MyFile onScrollLock={setScrollLocked} onChange={requestHrRefresh} />}
 
       {section === "documents" && (
         <Card>
@@ -318,7 +328,7 @@ export default function TeamScreen() {
         </Card>
       )}
 
-      {section === "forms" &&
+      {section === "documents" &&
         (openForm ? (
           <Card>
             <Label>{openForm.tpl.title}</Label>
@@ -352,7 +362,21 @@ export default function TeamScreen() {
         ))}
 
       {section === "training" &&
-        (openCourse ? (
+        (quiz ? (
+          <QuizRunner
+            courseId={quiz.id}
+            title={quiz.title}
+            onClose={(finished) => {
+              setQuiz(null);
+              if (finished) {
+                load();
+                requestHrRefresh();
+              }
+            }}
+          />
+        ) : authoring ? (
+          <QuizAuthor onClose={() => setAuthoring(false)} />
+        ) : openCourse ? (
           <Card>
             <Label>{openCourse.c.title}</Label>
             {openCourse.c.description ? <Muted small>{openCourse.c.description}</Muted> : null}
@@ -372,51 +396,67 @@ export default function TeamScreen() {
               <>
                 <Label>{t.quizTitle(openCourse.c.pass_percent)}</Label>
                 {openCourse.c.passed_at ? <Tag text={`${t.passed} · ${openCourse.c.best_score} %`} tone="ok" /> : null}
-                {openCourse.c.quiz.map((q, qi) => (
-                  <View key={q.id} style={styles.question}>
-                    <Text style={styles.qLabel}>
-                      {qi + 1}. {q.question}
-                    </Text>
-                    {q.choices.map((choice, ci) => (
-                      <Pressable
-                        key={ci}
-                        accessibilityRole="radio"
-                        accessibilityState={{ selected: openCourse.quiz[qi] === ci }}
-                        onPress={() => {
-                          const next = [...openCourse.quiz];
-                          next[qi] = ci;
-                          setOpenCourse({ ...openCourse, quiz: next });
-                        }}
-                        style={[styles.option, openCourse.quiz[qi] === ci && styles.chipOn]}
-                      >
-                        <Text style={[styles.chipText, openCourse.quiz[qi] === ci && styles.chipTextOn]}>{choice}</Text>
-                      </Pressable>
-                    ))}
-                  </View>
-                ))}
-                <Button variant="primary" title={t.submitQuiz} busy={busy === "quiz"} onPress={sendQuiz} />
+                <Button
+                  variant="primary"
+                  title={openCourse.c.in_progress ? h.resume : openCourse.c.attempts > 0 ? h.retake : h.startQuiz}
+                  onPress={() => {
+                    setQuiz({ id: openCourse.c.id, title: openCourse.c.title });
+                    setOpenCourse(null);
+                  }}
+                />
               </>
             )}
             <Button variant="ghost" title={t.back} onPress={() => setOpenCourse(null)} />
           </Card>
         ) : (
-          <Card>
-            <Label>{t.trainingTitle}</Label>
-            {courses.length === 0 && <Muted>{t.noCourses}</Muted>}
-            {courses.map((c) => (
-              <View key={c.id} style={styles.item}>
-                <Text style={styles.itemTitle}>{c.title}</Text>
-                <View style={styles.actions}>
-                  {c.passed_at ? <Tag text={t.passed} tone="ok" /> : c.due_date ? <Tag text={t.dueBy(fmtDay(`${c.due_date}T12:00:00Z`, lang))} tone="warn" /> : null}
-                  <Text style={styles.small}>
-                    {c.completed_lessons.length}/{c.lessons.length} {t.lessonsLower}
-                    {c.best_score != null ? ` · ${c.best_score} %` : ""}
-                  </Text>
-                </View>
-                <Button title={c.passed_at ? t.review : t.start} onPress={() => setOpenCourse({ c, quiz: [] })} />
-              </View>
-            ))}
-          </Card>
+          <>
+            <Card>
+              <Label>{t.trainingTitle}</Label>
+              {courses.length === 0 && <Muted>{t.noCourses}</Muted>}
+              {courses.map((c) => {
+                const left = c.max_attempts != null && !c.passed_at ? Math.max(0, c.max_attempts - c.attempts) : null;
+                return (
+                  <View key={c.id} style={styles.item}>
+                    <Text style={styles.itemTitle}>{c.title}</Text>
+                    {c.author ? <Text style={styles.small}>{h.byAuthor(c.author)}</Text> : null}
+                    <View style={styles.actions}>
+                      {c.due_again ? (
+                        <Tag text={h.dueAgain} tone="warn" />
+                      ) : c.passed_at ? (
+                        <Tag text={t.passed} tone="ok" />
+                      ) : c.due_date ? (
+                        <Tag text={t.dueBy(fmtDay(`${c.due_date}T12:00:00Z`, lang))} tone="warn" />
+                      ) : !c.assigned ? (
+                        <Tag text={h.optional} tone="ink" />
+                      ) : null}
+                      <Text style={styles.small}>
+                        {c.kind === "course" && c.lessons.length > 0 ? `${c.completed_lessons.length}/${c.lessons.length} ${t.lessonsLower}` : h.questions(c.question_count)}
+                        {c.best_score != null ? ` · ${c.best_score} %` : ""}
+                        {left != null ? ` · ${h.attemptsLeft(left)}` : ""}
+                      </Text>
+                    </View>
+                    {c.kind === "quiz" || c.lessons.length === 0 ? (
+                      <Button
+                        title={c.in_progress ? h.resume : c.due_again || c.passed_at ? h.redo : c.attempts > 0 ? h.retake : h.startQuiz}
+                        disabled={left === 0}
+                        onPress={() => {
+                          setResult(null);
+                          setQuiz({ id: c.id, title: c.title });
+                        }}
+                      />
+                    ) : (
+                      <Button title={c.passed_at ? t.review : t.start} onPress={() => setOpenCourse({ c, quiz: [] })} />
+                    )}
+                  </View>
+                );
+              })}
+            </Card>
+            <Card>
+              <Label>{h.myQuizzes}</Label>
+              <Muted small>{h.writeQuizHint}</Muted>
+              <Button title={h.writeQuiz} onPress={() => setAuthoring(true)} />
+            </Card>
+          </>
         ))}
 
       {section === "surveys" &&
