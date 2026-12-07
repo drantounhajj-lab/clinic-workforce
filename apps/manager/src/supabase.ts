@@ -27,6 +27,29 @@ export interface Company {
   legal_name: string;
   pay_frequency: "weekly" | "biweekly";
   pay_period_anchor: string;
+  pay_codes?: Record<string, string>;
+  payroll_export?: { layout?: "lines" | "columns"; delimiter?: "," | ";" | "tab"; decimal?: "." | ","; header?: boolean };
+  vacation_pct?: number | null;
+  sick_days_per_year?: number | null;
+  sick_reset_yearly?: boolean;
+  hours_per_day?: number;
+}
+
+export interface HolidayRow {
+  id: string;
+  province: Province;
+  date: string;
+  name_fr: string;
+  name_en: string;
+}
+
+export interface PayPeriodLock {
+  id: string;
+  company_id: string;
+  period_start: string;
+  period_end: string;
+  locked_by: string | null;
+  locked_at: string;
 }
 
 export interface Location {

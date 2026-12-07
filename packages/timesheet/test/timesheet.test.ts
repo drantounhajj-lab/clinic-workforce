@@ -1,6 +1,6 @@
 import { zonedToUtc } from "@clinic-workforce/rules";
 import { describe, expect, it } from "vitest";
-import { buildTimesheets, payPeriodFor, recentPayPeriods, type TimesheetInput, type TsPunch, type TsShift, toHours } from "../src";
+import { buildPayroll, buildTimesheets, type Holiday, payPeriodFor, type PayrollRow, payrollCsv, recentPayPeriods, type TimesheetInput, type TsPunch, type TsShift, toHours } from "../src";
 
 const TZ = "America/Toronto";
 const at = (date: string, time: string) => zonedToUtc(date, time, TZ);
@@ -144,5 +144,56 @@ describe("buildTimesheets", () => {
     const [row] = buildTimesheets(base([punch("in", "2027-01-15", "09:00")], [], { now: at("2027-01-15", "11:00") }));
     expect(row.entries[0].issue).toBe("in_progress");
     expect(row.issues).toEqual([]);
+  });
+});
+
+describe("payroll: holiday pay, codes, file", () => {
+  // Quebec, period Jan 3–16 2027 has no holiday; use one that holds Good Friday (Mar 26 2027): Mar 21 – Apr 3
+  const period = { start: "2027-03-21", end: "2027-04-04" };
+  const holidays: Holiday[] = [{ date: "2027-03-26", province: "QC", nameFr: "Vendredi saint", nameEn: "Good Friday" }];
+  const weekdays = (from: string, days: number) =>
+    Array.from({ length: days }, (_, i) => {
+      const d = new Date(Date.parse(`${from}T12:00:00Z`) + i * 86_400_000);
+      return d.getUTCDay() === 0 || d.getUTCDay() === 6 ? null : d.toISOString().slice(0, 10);
+    }).filter((x): x is string => !!x);
+
+  it("Quebec: 1/20 of the 4 weeks before the holiday's week, overtime excluded; worked hours on the holiday apart", () => {
+    const punches: TsPunch[] = [];
+    // Feb 21 – Mar 20: 4 weeks of 8 h a day, Monday to Friday, plus 2 h of overtime once (a 42 h week)
+    for (const d of weekdays("2027-02-21", 28)) punches.push(punch("in", d, "09:00"), punch("out", d, d === "2027-03-01" ? "19:00" : "17:00"));
+    // Works on Good Friday: 4 h
+    punches.push(punch("in", "2027-03-26", "09:00"), punch("out", "2027-03-26", "13:00"));
+    const rows = buildPayroll({ ...base(punches, [], { period, now: at("2027-04-05", "12:00") }), holidays });
+    const r = rows.find((x) => x.companyId === "co-qc")!;
+    // 20 days × 8 h = 160 h regular (+2 h overtime that week, excluded) → 8 h of holiday pay
+    expect(r.holidays[0]).toMatchObject({ baseMinutes: 160 * 60, payMinutes: 8 * 60, workedMinutes: 240 });
+    expect(r.holidayPayMinutes).toBe(480);
+    expect(r.holidayWorkedMinutes).toBe(240);
+    expect(r.regularMinutes).toBe(0);
+    expect(r.accrualBaseMinutes).toBe(240 + 480);
+  });
+
+  it("paid leave counts in the base; a missed scheduled day before the holiday is flagged", () => {
+    const punches: TsPunch[] = [];
+    for (const d of weekdays("2027-02-21", 21)) punches.push(punch("in", d, "09:00"), punch("out", d, "17:00")); // 3 weeks
+    const timeOff = [{ personId: "marie", type: "vacation", startDate: "2027-03-15", endDate: "2027-03-19", paidHours: 40 }];
+    const shifts = [shift("2027-03-25", "09:00", "17:00", 0)]; // scheduled the day before, never came
+    const rows = buildPayroll({ ...base(punches, shifts, { period, now: at("2027-04-05", "12:00"), timeOff }), holidays });
+    const r = rows.find((x) => x.companyId === "co-qc")!;
+    expect(r.holidays[0].baseMinutes).toBe(160 * 60);
+    expect(r.holidays[0].absentAround).toBe(true);
+  });
+
+  it("writes the payroll file in either layout with the company's codes", () => {
+    const row: PayrollRow = {
+      personId: "marie", companyId: "co-qc", regularMinutes: 4530, overtimeMinutes: 90, holidayWorkedMinutes: 0, holidayPayMinutes: 480,
+      leaveMinutes: { vacation: 480 }, accrualBaseMinutes: 0, holidays: [], timesheet: null,
+    };
+    const people = [{ payrollNumber: "0042", name: "Tremblay, Marie", row }];
+    expect(payrollCsv(people, { regular: "100" })).toBe(
+      'employee_number,name,code,hours\r\n0042,"Tremblay, Marie",100,75.50\r\n0042,"Tremblay, Marie",OT,1.50\r\n0042,"Tremblay, Marie",STAT,8.00\r\n0042,"Tremblay, Marie",VAC,8.00\r\n',
+    );
+    const cols = payrollCsv(people, {}, { layout: "columns", delimiter: ";", decimal: ",", header: false });
+    expect(cols).toBe("0042;Tremblay, Marie;75,50;1,50;8,00;0,00;8,00;0,00;0,00;0,00\r\n");
   });
 });

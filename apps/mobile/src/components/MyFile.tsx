@@ -7,6 +7,7 @@ import { useSession } from "../session";
 import { supabase } from "../supabase";
 import { colors, radius, space } from "../theme";
 import { Badges, fmtDate } from "./Badges";
+import { MyBalances } from "./MyBalances";
 import { MyInfo } from "./MyInfo";
 import { DateTimeField } from "./DateTimeField";
 import { SignaturePad } from "./SignaturePad";
@@ -370,6 +371,8 @@ export function MyFile({ onScrollLock, onChange }: { onScrollLock: (locked: bool
           </View>
         ))}
       </Card>
+
+      <MyBalances />
 
       <Badges />
 

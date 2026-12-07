@@ -1,4 +1,5 @@
 import { CoverageRules, PaySettings, StaffingRatios } from "./Coverage";
+import { PayrollSettings } from "./Payroll";
 import { useEffect, useState } from "react";
 import { useSession } from "../session";
 import { friendly, type Strings } from "../i18n";
@@ -136,6 +137,7 @@ export function Clinics() {
               <li key={c.id} className="stack">
                 <strong>{c.legal_name}</strong>
                 <PaySettings companyId={c.id} />
+                <PayrollSettings companyId={c.id} />
               </li>
             ))}
           </ul>

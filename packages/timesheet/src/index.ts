@@ -318,3 +318,5 @@ export function buildTimesheets(input: TimesheetInput): TimesheetRow[] {
 
 /** Minutes as decimal hours, rounded to 2 decimals (what payroll systems import). */
 export const toHours = (minutes: number) => Math.round((minutes / 60) * 100) / 100;
+
+export * from "./payroll";

@@ -11,7 +11,9 @@ os.makedirs(OUT, exist_ok=True)
 
 # The schedule scripts were written for the week of Monday 2026-11-23 as "next week".
 # wk() moves those dates to the real next week so the scripts keep working on any day.
-_today = dt.date.today()
+# The manager page counts weeks in Toronto time, so do the same (UTC is a day ahead on Sunday evenings).
+import zoneinfo  # noqa: E402
+_today = dt.datetime.now(zoneinfo.ZoneInfo("America/Toronto")).date()
 _SHIFT = dt.timedelta(days=(_today + dt.timedelta(days=7 - _today.weekday()) - dt.date(2026, 11, 23)).days)
 
 

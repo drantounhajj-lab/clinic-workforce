@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { DateTimeField } from "../components/DateTimeField";
+import { BalanceLine, useMyBalances } from "../components/MyBalances";
 import { Button, Card, Label, Muted, Result, Segmented, Tag } from "../components/ui";
 import { fmtDay, fmtTime } from "../format";
 import { useMyClinics, useSession } from "../session";
@@ -121,6 +122,7 @@ export default function RequestsScreen() {
   const [unAllDay, setUnAllDay] = useState(true);
   // Time off
   const [leaveTypeId, setLeaveTypeId] = useState<string | null>(null);
+  const balances = useMyBalances();
   const [note, setNote] = useState("");
   // Missed punch
   const [clinicId, setClinicId] = useState<string | null>(null);
@@ -584,6 +586,7 @@ export default function RequestsScreen() {
                 </Pressable>
               ))}
             </View>
+            <BalanceLine balances={balances} category={leaveTypes.find((x) => x.id === leaveTypeId)?.category} />
             {dateFields(false)}
             <TextInput style={styles.input} value={note} onChangeText={setNote} placeholder={t.reasonOptional} maxLength={500} multiline accessibilityLabel={t.reasonOptional} />
             <Muted small>{t.reasonPrivateHint}</Muted>

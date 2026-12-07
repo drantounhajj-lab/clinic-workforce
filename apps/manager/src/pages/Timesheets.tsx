@@ -1,16 +1,22 @@
 import { useEscape } from "../useEscape";
 import { addDays, zonedToUtc } from "@clinic-workforce/rules";
-import { buildTimesheets, recentPayPeriods, type TimesheetRow, toHours } from "@clinic-workforce/timesheet";
+import { buildPayroll, type Holiday, type PayrollRow, payrollCsv, recentPayPeriods, type TimesheetRow, toHours } from "@clinic-workforce/timesheet";
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { downloadBlob, exportTimesheetWorkbook } from "../excel";
 import { formatDate, friendly } from "../i18n";
 import { personName, useSession } from "../session";
-import { must, type Punch, type Shift, supabase, type TimeOffRequest, type TimesheetApproval } from "../supabase";
+import { type HolidayRow, must, type PayPeriodLock, type Punch, type Shift, supabase, type TimeOffRequest, type TimesheetApproval } from "../supabase";
+import { usePayrollText } from "../payrollI18n";
+import { Balances, Holidays } from "./Payroll";
 
 const ALL = "__all__";
 
 export function Timesheets() {
-  const { t, lang, data, locationsWith } = useSession();
+  const { t, lang, data, locationsWith, managesCompany } = useSession();
+  const pt = usePayrollText();
+  const [tab, setTab] = useState<"hours" | "balances" | "holidays">("hours");
+  const [holidays, setHolidays] = useState<HolidayRow[]>([]);
+  const [lock, setLock] = useState<PayPeriodLock | null>(null);
   const payrollLocations = locationsWith("punches");
   const companies = (data?.companies ?? []).filter((c) => payrollLocations.some((l) => l.company_id === c.id));
   const [companyId, setCompanyId] = useState<string>(companies[0]?.id ?? ALL);
@@ -42,19 +48,24 @@ export function Timesheets() {
     setError("");
     try {
       const locIds = scopeLocations.map((l) => l.id);
-      const from = zonedToUtc(addDays(period.start, -1), "00:00", tz).toISOString();
+      // 5 weeks before the period too: holiday pay looks at the 4 weeks before the holiday's week
+      const from = zonedToUtc(addDays(period.start, -36), "00:00", tz).toISOString();
       const to = zonedToUtc(addDays(period.end, 1), "00:00", tz).toISOString();
-      const [p, s, a, c] = await Promise.all([
-        supabase.from("punches").select("*").in("location_id", locIds).gte("occurred_at", from).lt("occurred_at", to).order("occurred_at").limit(10000),
-        supabase.from("shifts").select("*").in("location_id", locIds).gte("starts_at", from).lt("starts_at", to).limit(10000),
+      const [p, s, a, c, h, k] = await Promise.all([
+        supabase.from("punches").select("*").in("location_id", locIds).gte("occurred_at", from).lt("occurred_at", to).order("occurred_at").limit(20000),
+        supabase.from("shifts").select("*").in("location_id", locIds).gte("starts_at", from).lt("starts_at", to).limit(20000),
         supabase.from("timesheet_approvals").select("*").eq("period_start", period.start).in("company_id", scopeCompanies.map((x) => x.id)),
         supabase.from("punch_corrections").select("id", { count: "exact", head: true }).in("location_id", locIds).eq("status", "pending"),
+        supabase.from("holidays").select("*").gte("date", period.start).lt("date", period.end),
+        supabase.from("pay_period_locks").select("*").eq("period_start", period.start).in("company_id", scopeCompanies.map((x) => x.id)).is("unlocked_at", null),
       ]);
       const pun = must(p) as Punch[];
       setPunches(pun);
       setShifts(must(s) as Shift[]);
       setApprovals(must(a) as TimesheetApproval[]);
       setPendingCorrections(c.count ?? 0);
+      setHolidays((h.data as HolidayRow[]) ?? []);
+      setLock(((k.data as PayPeriodLock[]) ?? [])[0] ?? null);
       const people = [...new Set([...pun.map((x) => x.person_id), ...(data?.employments ?? []).filter((e) => scopeCompanies.some((co) => co.id === e.company_id)).map((e) => e.person_id)])];
       if (people.length) {
         const off = await supabase
@@ -63,7 +74,7 @@ export function Timesheets() {
           .in("person_id", people)
           .eq("status", "approved")
           .lte("start_date", addDays(period.end, -1))
-          .gte("end_date", period.start);
+          .gte("end_date", addDays(period.start, -36));
         setTimeOff(must(off) as TimeOffRequest[]);
       } else setTimeOff([]);
     } catch (e) {
@@ -76,9 +87,9 @@ export function Timesheets() {
     load();
   }, [load]);
 
-  const rows: TimesheetRow[] = useMemo(() => {
+  const rows: PayrollRow[] = useMemo(() => {
     if (!data || !period) return [];
-    return buildTimesheets({
+    return buildPayroll({
       period,
       timezone: tz,
       locations: data.locations.map((l) => ({ id: l.id, companyId: l.company_id, province: l.province, timezone: l.timezone })),
@@ -102,32 +113,35 @@ export function Timesheets() {
         unpaidBreakMinutes: s.unpaid_break_minutes,
       })),
       timeOff: timeOff.map((o) => ({ personId: o.person_id, type: o.type, startDate: o.start_date, endDate: o.end_date, paidHours: o.paid_hours })),
+      holidays: holidays.map((h): Holiday => ({ date: h.date, province: h.province, nameFr: h.name_fr, nameEn: h.name_en })),
       now: new Date(),
     }).filter((r) => scopeCompanies.some((c) => c.id === r.companyId));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, period?.start, punches, shifts, timeOff, companyId]);
+  }, [data, period?.start, punches, shifts, timeOff, holidays, companyId]);
 
   if (!data) return null;
   if (companies.length === 0 || !period) return <p className="card">{t.noClinics}</p>;
 
   const companyName = (id: string) => data.companies.find((c) => c.id === id)?.legal_name ?? "";
-  const payrollNumber = (r: TimesheetRow) => data.employments.find((e) => e.person_id === r.personId && e.company_id === r.companyId)?.payroll_number ?? "";
-  const approvalOf = (r: TimesheetRow) => approvals.find((a) => a.person_id === r.personId && a.company_id === r.companyId);
-  const approvalState = (r: TimesheetRow): "approved" | "changed" | "no" => {
+  const tsOf = (r: PayrollRow): TimesheetRow =>
+    r.timesheet ?? { personId: r.personId, companyId: r.companyId, entries: [], weeks: [], paidMinutes: 0, regularMinutes: 0, overtimeMinutes: 0, timeOffMinutes: r.leaveMinutes, issues: [] };
+  const payrollNumber = (r: { personId: string; companyId: string }) => data.employments.find((e) => e.person_id === r.personId && e.company_id === r.companyId)?.payroll_number ?? "";
+  const approvalOf = (r: PayrollRow) => approvals.find((a) => a.person_id === r.personId && a.company_id === r.companyId);
+  const approvalState = (r: PayrollRow): "approved" | "changed" | "no" => {
     const a = approvalOf(r);
     if (!a) return "no";
-    return a.regular_minutes === r.regularMinutes && a.overtime_minutes === r.overtimeMinutes ? "approved" : "changed";
+    return a.regular_minutes === tsOf(r).regularMinutes && a.overtime_minutes === tsOf(r).overtimeMinutes ? "approved" : "changed";
   };
   const clinicName = (id: string) => data.locations.find((l) => l.id === id)?.name ?? "";
   const timezoneOf = (id: string) => data.locations.find((l) => l.id === id)?.timezone ?? tz;
-  const timeOffHours = (r: TimesheetRow) => toHours(Object.values(r.timeOffMinutes).reduce((a, b) => a + b, 0));
+  const timeOffHours = (r: PayrollRow) => toHours(Object.values(r.leaveMinutes).reduce((a, b) => a + b, 0));
   const time = (d: Date | null, locId: string) =>
     d ? new Intl.DateTimeFormat("en-CA", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: timezoneOf(locId) }).format(d) : "—";
   const lastDay = addDays(period.end, -1);
   const label = (p: { start: string; end: string }) =>
     `${formatDate(p.start, lang, { month: "short", day: "numeric" })} – ${formatDate(addDays(p.end, -1), lang, { month: "short", day: "numeric", year: "numeric" })}`;
 
-  async function approve(r: TimesheetRow, on: boolean) {
+  async function approve(r: PayrollRow, on: boolean) {
     setError("");
     try {
       const existing = approvalOf(r);
@@ -139,8 +153,8 @@ export function Timesheets() {
             person_id: r.personId,
             period_start: period!.start,
             period_end: period!.end,
-            regular_minutes: r.regularMinutes,
-            overtime_minutes: r.overtimeMinutes,
+            regular_minutes: tsOf(r).regularMinutes,
+            overtime_minutes: tsOf(r).overtimeMinutes,
             approved_by: data!.me.id,
           }),
         );
@@ -152,13 +166,13 @@ export function Timesheets() {
   }
 
   async function approveAll() {
-    for (const r of rows.filter((x) => approvalState(x) !== "approved" && x.issues.length === 0)) await approve(r, true);
+    for (const r of rows.filter((x) => approvalState(x) !== "approved" && tsOf(x).issues.length === 0)) await approve(r, true);
     setNotice(t.saved);
   }
 
   async function exportExcel() {
     const unapproved = rows.filter((r) => approvalState(r) !== "approved").length;
-    const problems = rows.filter((r) => r.issues.length > 0).length;
+    const problems = rows.filter((r) => tsOf(r).issues.length > 0).length;
     if ((unapproved || problems || pendingCorrections) && !window.confirm(t.exportWarning(unapproved, problems, pendingCorrections))) return;
     setBusy(true);
     try {
@@ -171,7 +185,7 @@ export function Timesheets() {
           companyName: companyName(r.companyId),
           employeeName: personName(data!.persons.find((p) => p.id === r.personId)),
           payrollNumber: payrollNumber(r),
-          row: r,
+          row: tsOf(r),
           approved: approvalState(r),
           clinicName,
           timezoneOf,
@@ -184,6 +198,52 @@ export function Timesheets() {
     } finally {
       setBusy(false);
     }
+  }
+
+  const single = companyId !== ALL ? companies.find((c) => c.id === companyId) : companies.length === 1 ? companies[0] : undefined;
+  const periodOver = addDays(period.end, 0) <= new Date().toLocaleDateString("en-CA");
+
+  function payrollFile() {
+    if (!single) return setError(pt.pickCompany);
+    const csv = payrollCsv(
+      rows.filter((r) => r.companyId === single.id).map((r) => ({ payrollNumber: payrollNumber(r), name: personName(data!.persons.find((x) => x.id === r.personId)), row: r })),
+      single.pay_codes ?? {},
+      single.payroll_export ?? {},
+    );
+    const scope = single.legal_name.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "");
+    downloadBlob(new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }), `paie-${scope}-${period!.start}_${lastDay}.csv`);
+  }
+
+  async function lockPeriod() {
+    if (!single || !window.confirm(pt.lockConfirm)) return;
+    setError("");
+    const mine = rows.filter((r) => r.companyId === single.id);
+    const { data: res, error: err } = await supabase.rpc("lock_pay_period", {
+      p_company_id: single.id,
+      p_period_start: period!.start,
+      p_rows: mine.map((r) => ({
+        person_id: r.personId,
+        regular_minutes: r.regularMinutes,
+        overtime_minutes: r.overtimeMinutes,
+        holiday_pay_minutes: r.holidayPayMinutes,
+        holiday_worked_minutes: r.holidayWorkedMinutes,
+        leave_minutes: r.leaveMinutes,
+        accrual_base_minutes: r.accrualBaseMinutes,
+      })),
+    });
+    if (err) setError(friendly(err, t));
+    else if (!res?.ok) setError(pt.lockErrors[res?.reason] ?? String(res?.reason));
+    else await load();
+  }
+
+  async function unlockPeriod() {
+    if (!lock) return;
+    const reason = window.prompt(pt.unlockReason);
+    if (!reason) return;
+    const { data: res, error: err } = await supabase.rpc("unlock_pay_period", { p_lock_id: lock.id, p_reason: reason });
+    if (err) setError(friendly(err, t));
+    else if (!res?.ok) setError(pt.lockErrors[res?.reason] ?? String(res?.reason));
+    else await load();
   }
 
   async function addPunch() {
@@ -204,13 +264,48 @@ export function Timesheets() {
   }
 
   const totals = rows.reduce(
-    (a, r) => ({ regular: a.regular + r.regularMinutes, overtime: a.overtime + r.overtimeMinutes }),
-    { regular: 0, overtime: 0 },
+    (a, r) => ({ regular: a.regular + r.regularMinutes, overtime: a.overtime + r.overtimeMinutes, holidayPay: a.holidayPay + r.holidayPayMinutes, holidayWorked: a.holidayWorked + r.holidayWorkedMinutes }),
+    { regular: 0, overtime: 0, holidayPay: 0, holidayWorked: 0 },
   );
+  const hasHolidays = rows.some((r) => r.holidays.length > 0);
+  const holidayNames = [...new Set(holidays.filter((h) => scopeLocations.some((l) => l.province === h.province)).map((h) => `${lang === "fr" ? h.name_fr : h.name_en} (${formatDate(h.date, lang, { day: "numeric", month: "short" })})`))];
+  const absent = rows.filter((r) => r.holidays.some((h) => h.absentAround)).map((r) => personName(data.persons.find((p) => p.id === r.personId)));
+  const toApprove = rows.filter((r) => (!single || r.companyId === single.id) && approvalState(r) !== "approved").length;
+  const lockedBy = lock ? personName(data.persons.find((p) => p.id === lock.locked_by)) : "";
+  const cols = 8 + (hasHolidays ? 2 : 0);
   const sorted = [...rows].sort((a, b) => companyName(a.companyId).localeCompare(companyName(b.companyId)) || personName(data.persons.find((p) => p.id === a.personId)).localeCompare(personName(data.persons.find((p) => p.id === b.personId))));
 
   return (
     <div className="stack-lg">
+      <div className="segmented wrap" role="tablist">
+        {(["hours", "balances", "holidays"] as const).map((k) => (
+          <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>
+            {pt.tabs[k]}
+          </button>
+        ))}
+      </div>
+      {tab === "holidays" && <Holidays />}
+      {tab === "balances" && (
+        <>
+          {companies.length > 1 && (
+            <section className="controls card">
+              <label className="field" htmlFor="bal-company">
+                <span>{t.company}</span>
+                <select id="bal-company" value={single?.id ?? companies[0].id} onChange={(e) => setCompanyId(e.target.value)}>
+                  {companies.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.legal_name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </section>
+          )}
+          <Balances key={single?.id ?? companies[0].id} companyId={single?.id ?? companies[0].id} />
+        </>
+      )}
+      {tab === "hours" && (
+      <>
       <section className="controls card">
         <label className="field" htmlFor="ts-company">
           <span>{t.company}</span>
@@ -238,11 +333,31 @@ export function Timesheets() {
           <button type="button" onClick={approveAll}>
             {t.approveAllClean}
           </button>
-          <button type="button" className="primary" onClick={exportExcel} disabled={busy}>
+          <button type="button" onClick={exportExcel} disabled={busy}>
             {busy ? t.loading : t.exportExcel}
           </button>
+          <button type="button" className="primary" onClick={payrollFile} disabled={!single} title={single ? undefined : pt.pickCompany}>
+            {pt.payrollFile}
+          </button>
+          {single && !lock && managesCompany(single.id) && periodOver && (
+            <button type="button" onClick={lockPeriod} disabled={toApprove > 0} title={toApprove > 0 ? pt.needApproval(toApprove) : undefined}>
+              🔒 {pt.lock}
+            </button>
+          )}
         </div>
       </section>
+      {lock && (
+        <p className="notice">
+          🔒 {pt.locked(lockedBy, new Date(lock.locked_at).toLocaleString(lang === "fr" ? "fr-CA" : "en-CA"))}{" "}
+          {single && managesCompany(single.id) && (
+            <button type="button" className="link" onClick={unlockPeriod}>
+              {pt.unlock}
+            </button>
+          )}
+        </p>
+      )}
+      {holidayNames.length > 0 && <p className="notice">{pt.holidaysInPeriod(holidayNames.join(", "))}</p>}
+      {absent.length > 0 && <p className="notice warn-text">{pt.absentAround(absent.join(", "))}</p>}
 
       {(error || notice) && <p className={error ? "error" : "notice"}>{error || notice}</p>}
       {pendingCorrections > 0 && (
@@ -261,6 +376,8 @@ export function Timesheets() {
               <th className="num">{t.regularHours}</th>
               <th className="num">{t.overtimeHours}</th>
               <th className="num">{t.timeOffHours}</th>
+              {hasHolidays && <th className="num">{pt.holidayPay}</th>}
+              {hasHolidays && <th className="num">{pt.holidayWorked}</th>}
               <th>{t.problems}</th>
               <th>{t.approval}</th>
             </tr>
@@ -268,7 +385,7 @@ export function Timesheets() {
           <tbody>
             {sorted.length === 0 && (
               <tr>
-                <td colSpan={8} className="muted">
+                <td colSpan={cols} className="muted">
                   {t.noPunchesPeriod}
                 </td>
               </tr>
@@ -276,9 +393,10 @@ export function Timesheets() {
             {sorted.map((r) => {
               const key = `${r.personId}|${r.companyId}`;
               const state = approvalState(r);
+              const ts = tsOf(r);
               return (
                 <Fragment key={key}>
-                  <tr className={r.issues.length ? "warn-row" : ""}>
+                  <tr className={ts.issues.length ? "warn-row" : ""}>
                     {companyId === ALL && <td className="small">{companyName(r.companyId)}</td>}
                     <td>
                       <button type="button" className="link" onClick={() => setOpen(open === key ? null : key)} aria-expanded={open === key}>
@@ -289,16 +407,18 @@ export function Timesheets() {
                     <td className="num mono">{toHours(r.regularMinutes).toFixed(2)}</td>
                     <td className="num mono">{toHours(r.overtimeMinutes).toFixed(2)}</td>
                     <td className="num mono">{timeOffHours(r).toFixed(2)}</td>
+                    {hasHolidays && <td className="num mono">{toHours(r.holidayPayMinutes).toFixed(2)}</td>}
+                    {hasHolidays && <td className="num mono">{toHours(r.holidayWorkedMinutes).toFixed(2)}</td>}
                     <td className="small">
-                      {r.issues.length === 0 ? <span className="ok-text">—</span> : <span className="warn-text">{t.issueCount(r.issues.length)}</span>}
+                      {ts.issues.length === 0 ? <span className="ok-text">—</span> : <span className="warn-text">{t.issueCount(ts.issues.length)}</span>}
                     </td>
                     <td>
                       {state === "approved" ? (
-                        <button type="button" className="pill ok" onClick={() => approve(r, false)} title={t.withdrawApproval}>
+                        <button type="button" className="pill ok" onClick={() => approve(r, false)} title={t.withdrawApproval} disabled={!!lock}>
                           {t.approvedLabel}
                         </button>
                       ) : (
-                        <button type="button" onClick={() => approve(r, true)}>
+                        <button type="button" onClick={() => approve(r, true)} disabled={!!lock}>
                           {state === "changed" ? t.reapprove : t.approve}
                         </button>
                       )}
@@ -306,7 +426,7 @@ export function Timesheets() {
                   </tr>
                   {open === key && (
                     <tr>
-                      <td colSpan={8}>
+                      <td colSpan={cols}>
                         <table className="table inner">
                           <thead>
                             <tr>
@@ -320,7 +440,7 @@ export function Timesheets() {
                             </tr>
                           </thead>
                           <tbody>
-                            {r.entries.map((e, i) => (
+                            {ts.entries.map((e, i) => (
                               <tr key={i} className={e.issue && e.issue !== "in_progress" ? "warn-row" : ""}>
                                 <td>{formatDate(e.date, lang, { weekday: "short", day: "numeric", month: "short" })}</td>
                                 <td>{clinicName(e.locationId)}</td>
@@ -358,9 +478,9 @@ export function Timesheets() {
                             ))}
                           </tbody>
                         </table>
-                        {r.weeks.length > 1 && (
+                        {ts.weeks.length > 1 && (
                           <p className="muted small">
-                            {r.weeks.map((w) => `${t.weekOfShort(formatDate(w.start, lang, { day: "numeric", month: "short" }))} : ${toHours(w.paidMinutes).toFixed(2)} h`).join(" · ")}
+                            {ts.weeks.map((w) => `${t.weekOfShort(formatDate(w.start, lang, { day: "numeric", month: "short" }))} : ${toHours(w.paidMinutes).toFixed(2)} h`).join(" · ")}
                           </p>
                         )}
                       </td>
@@ -384,13 +504,26 @@ export function Timesheets() {
                 <td className="num mono">
                   <strong>{toHours(totals.overtime).toFixed(2)}</strong>
                 </td>
-                <td colSpan={3} />
+                <td />
+                {hasHolidays && (
+                  <td className="num mono">
+                    <strong>{toHours(totals.holidayPay).toFixed(2)}</strong>
+                  </td>
+                )}
+                {hasHolidays && (
+                  <td className="num mono">
+                    <strong>{toHours(totals.holidayWorked).toFixed(2)}</strong>
+                  </td>
+                )}
+                <td colSpan={2} />
               </tr>
             </tfoot>
           )}
         </table>
         <p className="muted small pad">{t.timesheetHint}</p>
       </section>
+      </>
+      )}
 
       {adding && (
         <div className="overlay" onClick={() => setAdding(null)}>

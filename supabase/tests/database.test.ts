@@ -2196,3 +2196,75 @@ describe("Dec 8: automatic punch-out at the end of the shift, forgotten lunch", 
     expect(await db.as(julie, "update public.locations set auto_out_after_minutes = 10 where id = $1 returning 1", [ids.gat]).catch((e) => String(e))).toContain("check");
   });
 });
+
+describe("Dec 8: payroll — holidays, balances, locked periods", () => {
+  const lastPeriod = async () =>
+    (await db.admin<{ s: string }>("select (date '2026-01-04' + 14 * floor(((now() at time zone 'America/Toronto')::date - date '2026-01-04') / 14.0)::int - 14)::text as s"))[0].s;
+
+  it("statutory holidays are added for Quebec and Ontario every year; everyone reads them, admins edit them", async () => {
+    const qc = await db.as<{ date: string }>(marie, "select date::text from public.holidays where province = 'QC' and extract(year from date) = 2027 order by date");
+    expect(qc.map((x) => x.date)).toEqual(["2027-01-01", "2027-03-26", "2027-05-24", "2027-06-24", "2027-07-01", "2027-09-06", "2027-10-11", "2027-12-25"]);
+    const on = await db.as<{ date: string }>(luc, "select date::text from public.holidays where province = 'ON' and extract(year from date) = 2027 order by date");
+    expect(on.map((x) => x.date)).toEqual(["2027-01-01", "2027-02-15", "2027-03-26", "2027-05-24", "2027-07-01", "2027-09-06", "2027-10-11", "2027-12-25", "2027-12-26"]);
+    // Canada Day on a Sunday is on Monday July 2 in Quebec (2028 is not; 2029 is)
+    expect(await db.admin("select date::text d from app.default_holidays('QC', 2029) where name_en = 'Canada Day'")).toEqual([{ d: "2029-07-02" }]);
+    await expect(db.as(marie, "insert into public.holidays (province, date, name_fr, name_en) values ('QC', '2027-04-02', 'x', 'x')")).rejects.toThrow();
+    await db.as(tony, "update public.holidays set date = '2027-03-29', name_fr = 'Lundi de Pâques', name_en = 'Easter Monday' where province = 'QC' and date = '2027-03-26'");
+    expect(await db.rpc(tony, "add_default_holidays", [2027])).toMatchObject({ ok: true, added: 1 }); // Good Friday back, Easter Monday kept
+    await db.as(tony, "delete from public.holidays where province = 'QC' and date = '2027-03-29'");
+    expect(await db.rpc(marie, "add_default_holidays", [2027])).toMatchObject({ ok: false });
+  });
+
+  it("balances: approved paid leave comes off, cancelled goes back; opening balances by HR only; sick days every year", async () => {
+    const [req] = await db.admin<{ id: string }>(
+      "insert into public.time_off_requests (account_id, person_id, type, start_date, end_date, status, paid_hours) select account_id, $1, 'vacation', '2027-02-01', '2027-02-02', 'approved', 16 from public.persons where id = $1 returning id",
+      [ids.marie]);
+    let b = await db.rpc<{ kind: string; hours: number }[]>(marie, "my_balances");
+    expect(b.find((x) => x.kind === "vacation")?.hours).toBe(-16);
+    await db.admin("update public.time_off_requests set status = 'cancelled' where id = $1", [req.id]);
+    b = await db.rpc(marie, "my_balances");
+    expect(b.find((x) => x.kind === "vacation")?.hours).toBe(0);
+
+    expect(await db.rpc(julie, "adjust_balance", [ids.marie, ids.coQc, "vacation", 40, "opening", "From the old system"])).toMatchObject({ ok: true });
+    expect(await db.rpc(luc, "adjust_balance", [ids.marie, ids.coQc, "vacation", 400, "opening", null])).toMatchObject({ ok: false, reason: "not_allowed" });
+    expect(await db.rpc(julie, "adjust_balance", [ids.marie, ids.coOn, "vacation", 4, "opening", null])).toMatchObject({ ok: false });
+    expect((await db.rpc<{ kind: string; hours: number }[]>(marie, "my_balances")).find((x) => x.kind === "vacation")?.hours).toBe(40);
+    expect(await db.rpc(luc, "person_balances", [ids.marie])).toMatchObject({ ok: false });
+    expect(await db.as(luc, "select 1 from public.leave_ledger where person_id = $1", [ids.marie])).toHaveLength(0);
+
+    // Sick days: none for 2026 (entered by hand); Quebec gives 2 days once 3 months of service; Ontario none by default
+    expect(await db.admin("select app.payroll_daily('2026-12-20') r")).toEqual([{ r: { sick_grants: 0 } }]);
+    await db.admin("select app.payroll_daily('2027-04-01')");
+    await db.admin("select app.payroll_daily('2027-04-02')");
+    const sick = await db.admin<{ hours: string; source: string }>("select hours::text, source from public.leave_ledger where person_id = $1 and kind = 'sick'", [ids.marie]);
+    expect(sick).toEqual([{ hours: "16.00", source: "grant" }]);
+    expect(await db.admin("select 1 from public.leave_ledger where person_id = $1 and kind = 'sick'", [ids.luc])).toHaveLength(0);
+  });
+
+  it("locking a pay period: everyone approved, vacation accrued, punches and approvals frozen; unlocking needs a reason", async () => {
+    const start = await lastPeriod();
+    const rows = JSON.stringify([{ person_id: ids.marie, regular_minutes: 4800, overtime_minutes: 0, accrual_base_minutes: 4800 }]);
+    expect(await db.rpc(julie, "lock_pay_period", [ids.coQc, start, rows])).toMatchObject({ ok: false, reason: "not_allowed" });
+    expect(await db.rpc(tony, "lock_pay_period", [ids.coQc, start, rows])).toMatchObject({ ok: false, reason: "not_approved" });
+    const end = (await db.admin<{ e: string }>("select ($1::date + 14)::text as e", [start]))[0].e;
+    await db.as(tony, "insert into public.timesheet_approvals (company_id, person_id, period_start, period_end, regular_minutes, overtime_minutes) values ($1, $2, $3, $4, 4800, 0) on conflict do nothing", [ids.coQc, ids.marie, start, end]);
+    const current = (await db.admin<{ s: string }>("select ($1::date + 14)::text as s", [start]))[0].s;
+    expect(await db.rpc(tony, "lock_pay_period", [ids.coQc, current, "[]"])).toMatchObject({ ok: false, reason: "not_over" });
+    const lock = await db.rpc<{ ok: boolean; lock_id: string }>(tony, "lock_pay_period", [ids.coQc, start, rows]);
+    expect(lock.ok).toBe(true);
+    expect(await db.rpc(tony, "lock_pay_period", [ids.coQc, start, rows])).toMatchObject({ ok: false, reason: "already_locked" });
+    const accrual = await db.admin<{ hours: string }>("select hours::text from public.leave_ledger where lock_id = $1", [lock.lock_id]);
+    expect(accrual).toEqual([{ hours: "3.20" }]); // 80 h × 4 %
+
+    const inPeriod = `${start} 10:00:00-05`;
+    await expect(db.admin("insert into public.punches (account_id, person_id, employment_id, location_id, kind, method, occurred_at) select account_id, $1, $2, $3, 'in', 'manual', $4 from public.persons where id = $1", [ids.marie, ids.empMarie, ids.gat, inPeriod])).rejects.toThrow(/period_locked/);
+    await expect(db.as(tony, "delete from public.timesheet_approvals where person_id = $1 and period_start = $2", [ids.marie, start])).rejects.toThrow(/period_locked/);
+    expect(await db.as(marie, "select 1 from public.pay_period_locks")).toHaveLength(0);
+
+    expect(await db.rpc(tony, "unlock_pay_period", [lock.lock_id, ""])).toMatchObject({ ok: false, reason: "reason_required" });
+    expect(await db.rpc(tony, "unlock_pay_period", [lock.lock_id, "Correction de Marie"])).toMatchObject({ ok: true });
+    expect(await db.admin("select 1 from public.leave_ledger where lock_id = $1", [lock.lock_id])).toHaveLength(0);
+    await db.admin("insert into public.punches (account_id, person_id, employment_id, location_id, kind, method, occurred_at) select account_id, $1, $2, $3, 'in', 'manual', $4 from public.persons where id = $1", [ids.marie, ids.empMarie, ids.gat, inPeriod]);
+    await db.admin("delete from public.punches where person_id = $1 and occurred_at = $2", [ids.marie, inPeriod]);
+  });
+});

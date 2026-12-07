@@ -236,6 +236,7 @@ const en = {
   lateAlertHint: "The clinic's managers get a push, and so does the employee. Empty = no alerts.",
   autoOut: "Automatic punch-out after the shift (minutes)",
   autoOutShort: "automatic",
+  periodLocked: "This pay period is locked. Unlock it in Timesheets to change it.",
   autoOutHint: "Still punched in this long after the shift ended: punched out at the end of the shift. A lunch never ended stops at its planned length. Empty = off.",
   importSchedule: "Import",
   importTitle: "Import a schedule (Excel or CSV)",
@@ -657,6 +658,7 @@ const fr: typeof en = {
   lateAlertHint: "Les gestionnaires de la clinique reçoivent une notification, l'employé aussi. Vide = aucune alerte.",
   autoOut: "Départ automatique après le quart (minutes)",
   autoOutShort: "automatique",
+  periodLocked: "Cette période de paie est verrouillée. Déverrouillez-la dans Feuilles de temps pour la modifier.",
   autoOutHint: "Encore pointé ce délai après la fin du quart : départ enregistré à la fin du quart. Une pause jamais terminée s'arrête à sa durée prévue. Vide = désactivé.",
   importSchedule: "Importer",
   importTitle: "Importer un horaire (Excel ou CSV)",
@@ -869,5 +871,6 @@ export function friendly(e: unknown, t: Strings): string {
     return t.duplicateName;
   }
   if (/Failed to fetch|NetworkError|Load failed/i.test(message)) return t.networkError;
+  if (/period_locked/.test(message)) return t.periodLocked;
   return message;
 }
