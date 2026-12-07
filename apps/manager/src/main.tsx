@@ -12,6 +12,7 @@ import { Overview } from "./pages/Overview";
 import { Team } from "./pages/Team";
 import { Hr } from "./pages/Hr";
 import { Performance } from "./pages/Performance";
+import { Operations } from "./pages/Operations";
 import { Messages } from "./pages/Messages";
 import { Schedule } from "./pages/Schedule";
 import { Swaps } from "./pages/Swaps";
@@ -19,8 +20,8 @@ import { personName, SessionProvider, useSession } from "./session";
 import { type Permission, supabase } from "./supabase";
 import "./styles.css";
 
-type Page = "schedule" | "overview" | "swaps" | "requests" | "messages" | "timesheets" | "performance" | "team" | "hr" | "employees" | "roles" | "clinics" | "kiosks" | "punches";
-const PAGES: Page[] = ["schedule", "overview", "swaps", "requests", "messages", "timesheets", "performance", "team", "hr", "employees", "roles", "clinics", "kiosks", "punches"];
+type Page = "schedule" | "overview" | "swaps" | "requests" | "messages" | "timesheets" | "performance" | "operations" | "team" | "hr" | "employees" | "roles" | "clinics" | "kiosks" | "punches";
+const PAGES: Page[] = ["schedule", "overview", "swaps", "requests", "messages", "timesheets", "performance", "operations", "team", "hr", "employees", "roles", "clinics", "kiosks", "punches"];
 
 function pageFromHash(): Page | null {
   const h = window.location.hash.replace("#", "") as Page;
@@ -195,6 +196,7 @@ function Shell() {
         {page === "team" && <Team />}
         {page === "hr" && <Hr onChange={countHr} />}
         {page === "performance" && <Performance />}
+        {page === "operations" && <Operations />}
         {page === "swaps" && <Swaps onChange={countSwaps} />}
         {page === "requests" && <Requests onChange={countRequests} />}
         {page === "messages" && <Messages onChange={countChat} />}
@@ -220,6 +222,7 @@ function useShellState() {
     messages: true,
     timesheets: has("punches"),
     performance: has("reports"),
+    operations: has("schedule") || has("reports"),
     employees: has("employees") || s.isOwner,
     team: has("employees") || s.isOwner,
     hr: has("hr") || s.isOwner,

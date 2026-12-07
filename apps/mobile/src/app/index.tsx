@@ -8,6 +8,7 @@ import * as Location from "expo-location";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Modal, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { Checklists } from "../components/Checklists";
 import { Button, Card, Label, Muted, Result, Segmented, Tag } from "../components/ui";
 import { fmtDay, fmtDistance, fmtTime } from "../format";
 import { reasonText } from "../i18n";
@@ -265,6 +266,8 @@ export default function ClockScreen() {
         <Button title={t.byQr} onPress={startScan} />
         {outcome && <Result ok={outcome.ok} title={outcome.title} lines={outcome.lines} />}
       </Card>
+
+      <Checklists locationId={clinic?.id} />
 
       <Card>
         <Label>{t.punches}</Label>

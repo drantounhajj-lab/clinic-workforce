@@ -2322,3 +2322,74 @@ describe("Dec 8: clinic performance from the patient schedule", () => {
     expect(await db.admin("select 1 from app.notifications where person_id = $1 and title = 'Semaine du 02/11 : Gatineau'", [ids.julie])).toHaveLength(1); // once
   });
 });
+
+describe("Dec 8: shift checklists and the managers' log book", () => {
+  it("checklists: staff of the clinic fill them, each answer signed; a log takes several entries; out of range alerts managers", async () => {
+    const items = [
+      { id: "lights", label: "Lumières et ordinateurs ouverts", type: "check", required: true },
+      { id: "temp", label: "Température du frigo", type: "number", unit: "°C", min: 2, max: 8, required: true },
+      { id: "note", label: "Note", type: "text", required: false },
+    ];
+    await expect(db.as(marie, "insert into public.task_lists (location_id, name, kind, items) values ($1, 'X', 'opening', $2)", [ids.gat, JSON.stringify(items)])).rejects.toThrow();
+    await expect(db.as(julie, "insert into public.task_lists (location_id, name, kind, items) values ($1, 'Bad', 'opening', $2)", [ids.gat, JSON.stringify([{ id: "a", label: "x", type: "photo" }])])).rejects.toThrow();
+    const [open] = await db.as<{ id: string }>(julie, "insert into public.task_lists (location_id, name, kind, due_time, items) values ($1, 'Ouverture', 'opening', '08:30', $2) returning id", [ids.gat, JSON.stringify(items)]);
+    const [auto] = await db.as<{ id: string }>(julie, "insert into public.task_lists (location_id, name, kind, repeatable, items) values ($1, 'Registre autoclave', 'sterilization', true, $2) returning id",
+      [ids.gat, JSON.stringify([{ id: "cycle", label: "Cycle n°", type: "number", required: true }, { id: "t", label: "Température", type: "number", min: 121, required: true }, { id: "bi", label: "Indicateur conforme", type: "yesno", required: true }])]);
+
+    const mine = await db.rpc<{ id: string }[]>(marie, "my_task_lists", [ids.gat]);
+    expect(mine.map((x) => x.id)).toEqual(expect.arrayContaining([open.id, auto.id]));
+    expect(await db.rpc(luc, "my_task_lists", [ids.gat])).toEqual([]); // works in Ottawa
+    expect(await db.rpc(luc, "save_task_run", [open.id, null, JSON.stringify({ lights: "true" }), false])).toMatchObject({ ok: false, reason: "not_allowed" });
+
+    let r = await db.rpc<{ ok: boolean; run: { id: string; answers: Record<string, { v: string; by: string }> } }>(marie, "save_task_run", [open.id, null, JSON.stringify({ lights: "true" }), false]);
+    expect(r.ok).toBe(true);
+    expect(r.run.answers.lights).toMatchObject({ v: "true", by: ids.marie });
+    expect(await db.rpc(marie, "save_task_run", [open.id, null, JSON.stringify({}), true])).toMatchObject({ ok: false, reason: "missing", items: ["Température du frigo"] });
+    expect(await db.rpc(marie, "save_task_run", [open.id, null, JSON.stringify({ temp: "abc" }), true])).toMatchObject({ ok: false, reason: "invalid" });
+    r = await db.rpc(marie, "save_task_run", [open.id, null, JSON.stringify({ temp: "4,5" }), true]);
+    expect(r).toMatchObject({ ok: true, run: { flagged: false } });
+    expect(r.run.answers.temp.v).toBe("4.5");
+    // One entry a day for a normal checklist
+    expect(await db.admin("select count(*)::int n from public.task_runs where list_id = $1", [open.id])).toEqual([{ n: 1 }]);
+    expect(await db.rpc(marie, "save_task_run", [open.id, r.run.id, JSON.stringify({ temp: "5" }), false])).toMatchObject({ ok: false, reason: "completed" });
+
+    // Sterilization log: one entry per cycle; a failed cycle alerts the managers
+    expect(await db.rpc(marie, "save_task_run", [auto.id, null, JSON.stringify({ cycle: "1", t: "134", bi: "yes" }), true])).toMatchObject({ ok: true, problems: [] });
+    const bad = await db.rpc<{ ok: boolean; problems: string[] }>(marie, "save_task_run", [auto.id, null, JSON.stringify({ cycle: "2", t: "118", bi: "no" }), true]);
+    expect(bad.problems).toEqual(["Température : 118", "Indicateur conforme : no"]);
+    expect(await db.admin("select count(*)::int n from public.task_runs where list_id = $1", [auto.id])).toEqual([{ n: 2 }]);
+    expect((await db.admin<{ body: string }>("select body from app.notifications where person_id = $1 and title = 'Alerte : Registre autoclave'", [ids.julie]))[0].body).toContain("Marie Tremblay");
+
+    const overview = await db.rpc<{ id: string; runs: unknown[] }[]>(julie, "task_overview", [(await db.admin<{ d: string }>("select (now() at time zone 'America/Toronto')::date::text d"))[0].d]);
+    expect(overview.find((x) => x.id === auto.id)?.runs).toHaveLength(2);
+    expect(await db.rpc(luc, "task_overview", [null])).toEqual([]);
+    expect(await db.as(luc, "select 1 from public.task_runs where list_id = $1", [auto.id])).toHaveLength(0);
+    await expect(db.as(marie, "update public.task_runs set flagged = false where list_id = $1 returning 1", [auto.id])).resolves.toHaveLength(0);
+  });
+
+  it("not done 30 minutes after its time at an open clinic: managers told once", async () => {
+    const [list] = await db.as<{ id: string }>(julie, "insert into public.task_lists (location_id, name, kind, due_time, items) values ($1, 'Fermeture', 'closing', '00:00', $2) returning id",
+      [ids.gat, JSON.stringify([{ id: "door", label: "Porte verrouillée", type: "check", required: true }])]);
+    const week = (await db.admin<{ w: string }>("select (date_trunc('week', now() at time zone 'America/Toronto'))::date::text as w"))[0].w;
+    await db.admin("insert into public.schedule_weeks (account_id, location_id, week_start, status, published_at) select account_id, id, $2, 'published', now() from public.locations where id = $1 on conflict (location_id, week_start) do update set status = 'published'", [ids.gat, week]);
+    await db.admin("insert into public.shifts (account_id, location_id, week_start, employment_id, starts_at, ends_at) select account_id, id, $2, $3, date_trunc('day', now() at time zone 'America/Toronto') at time zone 'America/Toronto' + interval '1 minute', date_trunc('day', now() at time zone 'America/Toronto') at time zone 'America/Toronto' + interval '2 minutes' from public.locations where id = $1",
+      [ids.gat, week, ids.empMarie]);
+    const due = (await db.admin<{ late: boolean }>("select (now() at time zone 'America/Toronto')::time >= '00:30' as late"))[0].late;
+    await db.admin("select app.check_tasks()");
+    await db.admin("select app.check_tasks()");
+    const n = await db.admin("select 1 from app.notifications where person_id = $1 and title = 'Liste non faite : Fermeture'", [ids.julie]);
+    expect(n).toHaveLength(due ? 1 : 0);
+    await db.as(julie, "delete from public.task_lists where id = $1", [list.id]);
+  });
+
+  it("log book: the clinic's managers write and resolve; the entry itself can't be rewritten; staff see nothing", async () => {
+    const [e] = await db.as<{ id: string; author_id: string }>(julie, "insert into public.log_entries (location_id, date, category, body) values ($1, current_date, 'equipment', 'Autoclave 2 : joint de porte usé') returning id, author_id", [ids.gat]);
+    expect(e.author_id).toBe(ids.julie);
+    await expect(db.as(marie, "insert into public.log_entries (location_id, date, body) values ($1, current_date, 'x')", [ids.gat])).rejects.toThrow();
+    expect(await db.as(marie, "select 1 from public.log_entries")).toHaveLength(0);
+    expect(await db.as(luc, "select 1 from public.log_entries")).toHaveLength(0);
+    await expect(db.as(julie, "update public.log_entries set body = 'autre' where id = $1", [e.id])).rejects.toThrow(/log_locked/);
+    const [res] = await db.as<{ resolved_by: string }>(tony, "update public.log_entries set resolved_at = now(), follow_up = 'Joint commandé' where id = $1 returning resolved_by", [e.id]);
+    expect(res.resolved_by).toBe((await db.admin<{ id: string }>("select id from public.persons where user_id = $1", [tony.id]))[0].id);
+  });
+});
