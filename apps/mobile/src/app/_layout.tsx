@@ -1,6 +1,6 @@
 import { Tabs } from "expo-router/js-tabs";
 import { StatusBar } from "expo-status-bar";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { ActivityIndicator, AppState, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Icon } from "../components/Icon";
@@ -10,6 +10,7 @@ import { Button, Card, Muted } from "../components/ui";
 import { SessionProvider, useSession } from "../session";
 import { useChatBadge } from "../chatBadge";
 import { useHrBadge } from "../hrBadge";
+import { useHrText } from "../hrI18n";
 import * as Notifications from "expo-notifications";
 import { router } from "expo-router";
 import { registerForPush } from "../push";
@@ -62,6 +63,18 @@ function ShiftSyncer() {
 
 function Gate() {
   const { t, ready, session, isAnonymous, me } = useSession();
+  const h = useHrText();
+  // Signed in but no person: either not registered, or the employer turned the access off
+  const [accessOff, setAccessOff] = useState(false);
+  const userId = session?.user.id;
+  useEffect(() => {
+    if (!userId || me || isAnonymous) return;
+    let alive = true;
+    supabase.rpc("my_access").then(({ data }) => alive && setAccessOff(!!data?.revoked));
+    return () => {
+      alive = false;
+    };
+  }, [userId, me, isAnonymous]);
   const chatBadge = useChatBadge(session && !isAnonymous ? me?.id : undefined);
   const hrBadge = useHrBadge(session && !isAnonymous ? me?.id : undefined);
 
@@ -79,9 +92,9 @@ function Gate() {
       <SafeAreaView style={styles.safe}>
         <ScrollView contentContainerStyle={styles.page}>
           <Card>
-            <Text style={styles.title}>{t.notInvitedTitle}</Text>
+            <Text style={styles.title}>{accessOff ? h.accessOffTitle : t.notInvitedTitle}</Text>
             <Muted>{session.user.email ?? ""}</Muted>
-            <Muted>{t.notInvitedHint}</Muted>
+            <Muted>{accessOff ? h.accessOffHint : t.notInvitedHint}</Muted>
             <Button title={t.signOut} onPress={() => supabase.auth.signOut()} />
           </Card>
         </ScrollView>

@@ -1958,3 +1958,139 @@ describe("Phase 4: employee file, evaluations, quizzes, badges", () => {
     expect(await db.admin("select 1 from public.location_badges where location_id = $1", [aylmer.id])).toHaveLength(1);
   });
 });
+
+describe("Phase 4: employee information, departures, birthdays", () => {
+  let nora: TestUser; // Gatineau employee who leaves
+  let bea: TestUser; // Gatineau employee with a birthday
+  const p: Record<string, string> = {};
+  const emp: Record<string, string> = {};
+  const pushes = (person: string, type: string) =>
+    db.admin<{ title: string; body: string }>("select title, body from app.notifications where person_id = $1 and data->>'type' = $2 order by created_at", [person, type]);
+
+  beforeAll(async () => {
+    const people = await db.as<{ id: string; email: string }>(
+      tony,
+      "insert into public.persons (first_name, last_name, email, preferred_locale) values ('Nora', 'Depart', 'nora.off@example.com', 'fr-CA'), ('Bea', 'Fete', 'bea.bday@example.com', 'en-CA') returning id, email",
+    );
+    for (const x of people) p[x.email.split(".")[0]] = x.id;
+    for (const who of ["nora", "bea"]) {
+      const [e] = await db.as<{ id: string }>(tony, "insert into public.employments (person_id, company_id) values ($1, $2) returning id", [p[who], ids.coQc]);
+      await db.as(tony, "insert into public.employment_locations (employment_id, location_id) values ($1, $2)", [e.id, ids.gat]);
+      emp[who] = e.id;
+    }
+    nora = await db.createUser("nora.off@example.com");
+    bea = await db.createUser("bea.bday@example.com");
+  });
+
+  it("employee information: the employee and their managers only; managers told when it changes", async () => {
+    const info = { phone: "819-555-0101", address_line: "12 rue Laval", city: "Gatineau", province: "QC", postal_code: "j8x 1a1", emergency_name: "Paul Fete", emergency_relation: "Conjoint", emergency_phone: "819-555-0199", birthday_month: 12, birthday_day: 25, share_birthday: true };
+    const res = await db.rpc<{ ok: boolean; profile: Record<string, unknown> }>(bea, "update_my_profile", [JSON.stringify(info)]);
+    expect(res.ok).toBe(true);
+    expect(res.profile).toMatchObject({ postal_code: "J8X 1A1", emergency_phone: "819-555-0199", birthday_month: 12 });
+    expect((await pushes(ids.julie, "profile")).at(-1)?.body).toContain("Bea Fete");
+    expect(await db.rpc(bea, "update_my_profile", [JSON.stringify({ birthday_month: 2, birthday_day: 30 })])).toMatchObject({ ok: false, reason: "birthday" });
+    expect(await db.rpc(bea, "update_my_profile", [JSON.stringify({ ...info, birthday_month: 2, birthday_day: 29 })])).toMatchObject({ ok: true });
+    expect(await db.as(julie, "select emergency_name from public.person_profiles where person_id = $1", [p.bea])).toEqual([{ emergency_name: "Paul Fete" }]);
+    expect(await db.as(marie, "select 1 from public.person_profiles where person_id = $1", [p.bea])).toHaveLength(0);
+    expect(await db.as(luc, "select 1 from public.person_profiles where person_id = $1", [p.bea])).toHaveLength(0);
+    expect(await db.rpc(marie, "person_profile", [p.bea])).toMatchObject({ ok: false });
+    expect(await db.rpc(julie, "update_person_profile", [p.bea, JSON.stringify({ ...info, emergency_phone: "819-555-0000" })])).toMatchObject({ ok: true });
+    expect(await db.rpc(marie, "update_person_profile", [p.bea, JSON.stringify(info)])).toMatchObject({ ok: false, reason: "not_allowed" });
+  });
+
+  it("departure: ends the employment, frees later shifts, turns the app off on the day after; the file stays for HR", async () => {
+    const [item] = await db.as<{ id: string }>(tony, "insert into public.onboarding_items (title, stage, auto_check, sort) values ('Accès désactivé', 'offboarding', 'access_revoked', 1) returning id");
+    const [keys] = await db.as<{ id: string }>(tony, "insert into public.onboarding_items (title, stage, sort) values ('Clés récupérées', 'offboarding', 2) returning id");
+    // The new-hire checklist doesn't show departure items
+    expect((await db.rpc<{ items: { id: string }[] }>(julie, "person_checklist", [p.nora])).items.some((i) => i.id === item.id)).toBe(false);
+    const week = "2027-03-01";
+    await db.admin("insert into public.schedule_weeks (location_id, week_start, status) values ($1, $2, 'published') on conflict do nothing", [ids.gat, week]);
+    const [later] = await db.admin<{ id: string }>("insert into public.shifts (location_id, week_start, employment_id, starts_at, ends_at) values ($1, $2, $3, '2027-03-02T14:00:00Z', '2027-03-02T22:00:00Z') returning id", [ids.gat, week, emp.nora]);
+    expect(await db.rpc(marie, "start_offboarding", [p.nora, "2027-02-26", "resignation"])).toMatchObject({ ok: false, reason: "not_allowed" });
+    expect(await db.rpc(julie, "start_offboarding", [ids.tony, "2027-02-26", "other"])).toMatchObject({ ok: false });
+    expect(await db.rpc(julie, "start_offboarding", [p.nora, "2027-02-26", "resignation", "Départ pour l'Ontario"])).toMatchObject({ ok: true, employments_ended: 1 });
+    expect(await db.admin("select end_date::text d from public.employments where id = $1", [emp.nora])).toEqual([{ d: "2027-02-26" }]);
+    expect(await db.admin("select employment_id from public.shifts where id = $1", [later.id])).toEqual([{ employment_id: null }]);
+    const off = await db.rpc<{ ok: boolean; offboarding: { revoke_access_on: string }; items: { id: string; done: boolean }[] }>(julie, "person_offboarding", [p.nora]);
+    expect(off.offboarding.revoke_access_on).toBe("2027-02-27");
+    expect(off.items.find((i) => i.id === item.id)?.done).toBe(false);
+    expect(await db.as(marie, "select 1 from public.offboardings where person_id = $1", [p.nora])).toHaveLength(0);
+    // Still has access until the day comes
+    await db.admin("insert into app.push_tokens (token, person_id, user_id, platform) values ('ExponentPushToken[nora]', $1, $2, 'ios')", [p.nora, nora.id]);
+    expect(await db.rpc(nora, "my_access")).toEqual({ revoked: false });
+    expect(await db.as(nora, "select id from public.persons where id = $1", [p.nora])).toHaveLength(1);
+    await db.admin("update public.offboardings set revoke_access_on = current_date where person_id = $1", [p.nora]);
+    expect(await db.admin("select app.offboarding_daily() as n")).toEqual([{ n: 1 }]);
+    // Access off: no data, no notifications, no push tokens
+    expect(await db.rpc(nora, "my_access")).toEqual({ revoked: true });
+    expect(await db.as(nora, "select id from public.persons")).toHaveLength(0);
+    expect(await db.rpc(nora, "my_records")).toEqual([]);
+    expect(await db.rpc(nora, "my_profile")).toBeNull();
+    expect(await db.admin("select 1 from app.push_tokens where person_id = $1", [p.nora])).toHaveLength(0);
+    const before = (await db.admin("select 1 from app.notifications where person_id = $1", [p.nora])).length;
+    await db.admin("select app.notify(array[$1::uuid], 'a', 'b', 'c', 'd')", [p.nora]);
+    expect((await db.admin("select 1 from app.notifications where person_id = $1", [p.nora])).length).toBe(before);
+    // HR still has the file; the departure list ticks itself
+    expect((await db.rpc<{ items: { id: string; done: boolean }[] }>(julie, "person_offboarding", [p.nora])).items.find((i) => i.id === item.id)?.done).toBe(true);
+    expect(await db.rpc(julie, "add_person_record", [p.nora, "note", "Entrevue de départ", "Bonne expérience."])).toMatchObject({ ok: true });
+    expect(await db.rpc(julie, "check_onboarding_item", [p.nora, keys.id, true])).toMatchObject({ ok: true });
+    expect((await db.rpc<{ id: string; access_revoked: boolean; last_day: string }[]>(julie, "hr_people")).find((x) => x.id === p.nora)).toMatchObject({ access_revoked: true, last_day: "2027-02-26" });
+    // Turned back on by hand (a mistake), then off again right away
+    expect(await db.rpc(julie, "set_access", [p.nora, true])).toMatchObject({ ok: true });
+    expect(await db.as(nora, "select id from public.persons where id = $1", [p.nora])).toHaveLength(1);
+    expect(await db.rpc(julie, "set_access", [p.nora, false])).toMatchObject({ ok: true });
+    expect(await db.rpc(nora, "my_access")).toEqual({ revoked: true });
+    expect(await db.rpc(julie, "set_access", [ids.tony, false])).toMatchObject({ ok: false });
+  });
+
+  it("birthdays: reminders before, automatic messages from the owner and managers in the person's language, channel post", async () => {
+    const today = new Date(new Date().toLocaleString("en-US", { timeZone: "America/Toronto" }));
+    const inDays = (n: number) => {
+      const d = new Date(today);
+      d.setDate(d.getDate() + n);
+      return { m: d.getMonth() + 1, d: d.getDate() };
+    };
+    // Reminder 3 days before
+    const soon = inDays(3);
+    await db.admin("update public.person_profiles set birthday_month = $1, birthday_day = $2 where person_id = $3", [soon.m, soon.d, p.bea]);
+    await db.as(tony, "insert into public.birthday_settings (auto_message) values (true)");
+    expect(await db.as(marie, "select 1 from public.birthday_settings")).toHaveLength(0);
+    await expect(db.as(julie, "update public.birthday_settings set auto_message = false returning 1")).resolves.toHaveLength(0);
+    let r = (await db.admin<{ r: { reminders: number; messages: number } }>("select app.birthdays_daily() as r"))[0].r;
+    expect(r.reminders).toBeGreaterThanOrEqual(1);
+    expect((await pushes(ids.julie, "birthday")).at(-1)?.title).toBe("Anniversaire à venir");
+    expect((await db.rpc<{ person_id: string }[]>(julie, "upcoming_birthdays", [30])).some((x) => x.person_id === p.bea)).toBe(true);
+    expect(await db.rpc(luc, "upcoming_birthdays", [30])).toEqual([]);
+    // On the day
+    const now = inDays(0);
+    await db.admin("update public.person_profiles set birthday_month = $1, birthday_day = $2 where person_id = $3", [now.m, now.d, p.bea]);
+    expect(await db.rpc(julie, "set_my_birthday_message", [true, null, "Happy birthday {name}, from Julie!"])).toMatchObject({ ok: true });
+    r = (await db.admin<{ r: { reminders: number; messages: number; posts: number } }>("select app.birthdays_daily() as r"))[0].r;
+    expect(r.messages).toBeGreaterThanOrEqual(2); // owner and Julie (the Gatineau manager)
+    const msgs = await db.admin<{ body: string; sender: string }>(
+      `select m.body, app.person_name(m.sender_id) as sender from public.chat_messages m join public.chat_conversations c on c.id = m.conversation_id
+       where c.kind = 'direct' and c.direct_key like '%' || $1 || '%' order by m.created_at`, [p.bea]);
+    expect(msgs.find((m) => m.sender === "Julie Gagnon")?.body).toBe("Happy birthday Bea, from Julie!");
+    expect(msgs.find((m) => m.sender === "Antoun Hajj")?.body).toBe("Happy birthday Bea! The whole team wishes you a wonderful day. 🎂");
+    expect((await pushes(p.bea, "chat")).length).toBeGreaterThanOrEqual(2);
+    const [chan] = await db.admin<{ id: string }>("select id from public.chat_conversations where kind = 'channel' and location_id = $1 and job_role_id is null", [ids.gat]);
+    expect(await db.admin("select 1 from public.chat_messages where conversation_id = $1 and body like '🎂 Bea Fete%'", [chan.id])).toHaveLength(1);
+    // Bea can read the messages in her chat
+    expect((await db.rpc<{ id: string }[]>(bea, "my_conversations")).length).toBeGreaterThanOrEqual(2);
+    // Once only
+    r = (await db.admin<{ r: { reminders: number; messages: number; posts: number } }>("select app.birthdays_daily() as r"))[0].r;
+    expect(r).toMatchObject({ messages: 0, posts: 0 });
+    // A manager who opts out sends nothing; someone who doesn't share gets no channel post
+    await db.rpc(julie, "set_my_birthday_message", [false, null, null]);
+    await db.admin("delete from app.hr_reminders where key like 'bday-%'");
+    await db.admin("update public.person_profiles set share_birthday = false where person_id = $1", [p.bea]);
+    r = (await db.admin<{ r: { reminders: number; messages: number; posts: number } }>("select app.birthdays_daily() as r"))[0].r;
+    expect(r).toMatchObject({ messages: 1, posts: 0 });
+    // Feb 29 is celebrated on Feb 28 in other years
+    expect(await db.admin("select app.birthday_on(2::smallint, 29::smallint, 2027)::text d")).toEqual([{ d: "2027-02-28" }]);
+    expect(await db.admin("select app.birthday_on(2::smallint, 29::smallint, 2028)::text d")).toEqual([{ d: "2028-02-29" }]);
+    const missing = await db.rpc<{ name: string }[]>(julie, "missing_birthdays");
+    expect(missing.some((x) => x.name === "Marie Tremblay")).toBe(true);
+    expect(missing.some((x) => x.name === "Bea Fete")).toBe(false);
+  });
+});

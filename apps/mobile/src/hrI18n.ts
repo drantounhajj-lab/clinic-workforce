@@ -145,6 +145,29 @@ const en = {
   // settings
   shareBadges: "Share my badges in the clinic channel",
   shareBadgesHint: "Your new badges and recognition are posted for your coworkers to see.",
+  // my information
+  myInfo: "My information",
+  myInfoHint: "Only you, your managers and HR see this.",
+  phone: "Phone",
+  address: "Address",
+  city: "City",
+  province: "Province",
+  postalCode: "Postal code",
+  emergency: "Emergency contact",
+  emergencyName: "Name",
+  emergencyRelation: "Relationship",
+  emergencyPhone: "Phone",
+  birthday: "Birthday",
+  birthdayHint: "Day and month only. Your managers can wish you a happy birthday.",
+  day: "Day",
+  shareBirthday: "Wish me happy birthday in the clinic channel",
+  notFilled: "Not filled in",
+  save: "Save",
+  saved: "Saved.",
+  infoErrors: { birthday: "Check the birthday day and month.", phone: "Phone number too long." } as Record<string, string>,
+  // access turned off
+  accessOffTitle: "Your access is turned off",
+  accessOffHint: "Your employer turned off your access to the app. If this is a mistake, contact your manager.",
 };
 
 const fr: typeof en = {
@@ -286,6 +309,27 @@ const fr: typeof en = {
   edit: "Modifier",
   shareBadges: "Partager mes badges dans le canal de la clinique",
   shareBadgesHint: "Vos nouveaux badges et reconnaissances sont publiés pour vos collègues.",
+  myInfo: "Mes informations",
+  myInfoHint: "Seuls vous, vos gestionnaires et les RH voient ceci.",
+  phone: "Téléphone",
+  address: "Adresse",
+  city: "Ville",
+  province: "Province",
+  postalCode: "Code postal",
+  emergency: "Contact d'urgence",
+  emergencyName: "Nom",
+  emergencyRelation: "Lien",
+  emergencyPhone: "Téléphone",
+  birthday: "Anniversaire",
+  birthdayHint: "Jour et mois seulement. Vos gestionnaires pourront vous souhaiter bonne fête.",
+  day: "Jour",
+  shareBirthday: "Me souhaiter bonne fête dans le canal de la clinique",
+  notFilled: "Non rempli",
+  save: "Enregistrer",
+  saved: "Enregistré.",
+  infoErrors: { birthday: "Vérifiez le jour et le mois de l'anniversaire.", phone: "Numéro de téléphone trop long." },
+  accessOffTitle: "Votre accès est fermé",
+  accessOffHint: "Votre employeur a fermé votre accès à l'application. Si c'est une erreur, contactez votre gestionnaire.",
 };
 
 export function useHrText() {

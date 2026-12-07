@@ -7,6 +7,7 @@ import { useSession } from "../session";
 import { supabase } from "../supabase";
 import { colors, radius, space } from "../theme";
 import { Badges, fmtDate } from "./Badges";
+import { MyInfo } from "./MyInfo";
 import { DateTimeField } from "./DateTimeField";
 import { SignaturePad } from "./SignaturePad";
 import { Button, Card, Label, Muted, Result, Tag } from "./ui";
@@ -340,7 +341,7 @@ export function MyFile({ onScrollLock, onChange }: { onScrollLock: (locked: bool
   // ---------------------------------------------------------------- overview
   const toSign = records.filter((r) => r.requires_signature && !r.signed_at && r.status === "active");
   const evalTodo = evals.filter((e) => (e.status === "self_review" && !e.self_submitted_at) || e.status === "shared");
-  const today = new Date().toISOString().slice(0, 10);
+  const today = new Date().toLocaleDateString("en-CA");
   return (
     <>
       {result && <Result ok={result.ok} title={result.text} />}
@@ -371,6 +372,8 @@ export function MyFile({ onScrollLock, onChange }: { onScrollLock: (locked: bool
       </Card>
 
       <Badges />
+
+      <MyInfo />
 
       <Card>
         <Label>{h.evaluations}</Label>

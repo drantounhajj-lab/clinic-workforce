@@ -65,6 +65,13 @@ open(f"{OUT}/rapport.jpg", "wb").write(b"\xff\xd8\xff\xe0 fake jpeg")
 # ---------------------------------------------------------------- phone side, before the browser
 print("Breaks and kiosk (API)")
 sql("delete from public.punches where person_id = $1", [person["Luc"]])
+# A shift for Luc that is on now, so punching in works at any time of day
+emp_luc = sql("select e.id from public.employments e join public.employment_locations el on el.employment_id = e.id where e.person_id = $1 and el.location_id = $2", [person["Luc"], gat])[0]["id"]
+now_week = sql("select (date_trunc('week', (now() at time zone 'America/Toronto')::date))::date as w")[0]["w"]
+sql("insert into public.schedule_weeks (account_id, location_id, week_start, status, published_at) values ($1, $2, $3, 'published', now()) on conflict (location_id, week_start) do update set status = 'published'", [acct, gat, now_week])
+luc_now = dt.datetime.now(dt.timezone.utc)
+luc_shift = sql("insert into public.shifts (account_id, location_id, week_start, employment_id, starts_at, ends_at) values ($1, $2, $3, $4, $5, $6) returning id",
+                [acct, gat, now_week, emp_luc, (luc_now - dt.timedelta(hours=3)).isoformat(), (luc_now + dt.timedelta(hours=3)).isoformat()])[0]["id"]
 lat, lng = sql("select latitude, longitude from public.locations where id = $1", [gat])[0].values()
 at_clinic = {"p_location_id": gat, "p_latitude": lat, "p_longitude": lng, "p_accuracy_m": 10, "p_wifi_bssid": None, "p_mocked": False}
 r = rpc(tok["Luc"], "punch_with_location", {**at_clinic, "p_kind": "break_start"})[1]
@@ -81,6 +88,7 @@ two_h = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=2)).isoformat()
 off = rpc(tok["Luc"], "punch_with_location", {**at_clinic, "p_kind": "in", "p_offline": True, "p_occurred_at": two_h})[1]
 ok("offline punch keeps the device time", off["accepted"] and "offline" in off["flags"], off["flags"])
 sql("delete from public.punches where person_id = $1", [person["Luc"]])
+sql("delete from public.shifts where id = $1", [luc_shift])
 
 # ---------------------------------------------------------------- late alert and today's attendance
 start = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=40)

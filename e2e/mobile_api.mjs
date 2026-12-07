@@ -131,6 +131,10 @@ if (coworkers?.length) await check("give_kudos", sb.rpc("give_kudos", { p_to: co
 else problems.push("Marie has no coworkers to recognize");
 await check("set_notification_settings (share badges off)", sb.rpc("set_notification_settings", { p_share_badges: false }));
 await check("set_notification_settings (share badges on)", sb.rpc("set_notification_settings", { p_share_badges: true }));
+await check("my_access", sb.rpc("my_access"));
+await check("my_profile", sb.rpc("my_profile"));
+const prof = await check("update_my_profile", sb.rpc("update_my_profile", { p: { phone: "819-555-0110", city: "Gatineau", emergency_name: "Jean Tremblay", emergency_phone: "819-555-0111", birthday_month: 7, birthday_day: 14, share_birthday: true } }));
+if (prof?.ok !== true) problems.push(`update_my_profile: ${JSON.stringify(prof)}`);
 const ns = await check("my_notification_settings", sb.rpc("my_notification_settings"));
 if (ns?.share_badges !== true || ns?.chat_push === undefined) problems.push(`notification settings: ${JSON.stringify(ns)}`);
 

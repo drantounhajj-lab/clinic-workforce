@@ -6,8 +6,8 @@ import { must, supabase } from "../supabase";
 
 // ---------------------------------------------------------------- types
 
-type Tab = "people" | "due" | "expiring" | "review" | "templates" | "report" | "badges";
-type FileTab = "file" | "evaluations" | "checklist" | "badges";
+type Tab = "people" | "due" | "expiring" | "review" | "birthdays" | "templates" | "report" | "badges";
+type FileTab = "file" | "info" | "evaluations" | "checklist" | "departure" | "badges";
 
 interface HrPerson {
   id: string;
@@ -19,6 +19,8 @@ interface HrPerson {
   checklist_total: number;
   to_sign: number;
   to_review: number;
+  last_day: string | null;
+  access_revoked: boolean;
 }
 interface RecordRow {
   id: string;
@@ -112,7 +114,8 @@ interface Badge {
 
 const RECORD_CATEGORIES = ["contract", "licence", "cpr", "certificate", "tax_form", "id", "other", "discipline", "note"];
 const LEVELS = ["verbal", "written", "final", "suspension"];
-const today = () => new Date().toISOString().slice(0, 10);
+// Local date (not UTC): in the evening, UTC is already tomorrow.
+const today = () => new Date().toLocaleDateString("en-CA");
 const newId = () => Math.random().toString(36).slice(2, 10);
 const safeName = (name: string) =>
   name
@@ -200,6 +203,7 @@ export function Hr({ onChange }: { onChange: () => void }) {
       {tab === "due" && <Due onStart={(personId, kind) => setOpen({ personId, tab: "evaluations", kind })} />}
       {tab === "expiring" && <Expiring onOpen={(personId) => setOpen({ personId, tab: "file" })} />}
       {tab === "review" && <Review onChange={onChange} onOpen={(personId) => setOpen({ personId, tab: "file" })} />}
+      {tab === "birthdays" && <Birthdays onOpen={(personId) => setOpen({ personId, tab: "info" })} />}
       {tab === "templates" && <Templates />}
       {tab === "report" && <Report />}
       {tab === "badges" && <TeamBadges />}
@@ -250,6 +254,8 @@ function People({ onOpen }: { onOpen: (id: string) => void }) {
                   <td>
                     <strong>{p.name}</strong>
                     {!p.active && <span className="pill muted-pill">{h.former}</span>}
+                    {p.active && p.last_day && <span className="pill warn">{h.leaving} {fmt.date(p.last_day)}</span>}
+                    {p.access_revoked && <span className="pill muted-pill">{h.accessOffPill}</span>}
                   </td>
                   <td className="small">{p.clinics}</td>
                   <td className="small">{fmt.date(p.start_date)}</td>
@@ -306,6 +312,8 @@ function PersonFile({ personId, initialTab, startKind, onBack, onChange }: { per
         ))}
       </div>
       {tab === "file" && <FileRecords personId={personId} onChange={onChange} />}
+      {tab === "info" && <Info personId={personId} />}
+      {tab === "departure" && <Departure personId={personId} />}
       {tab === "evaluations" && <Evaluations personId={personId} clinics={clinics} startKind={startKind} />}
       {tab === "checklist" && <Checklist personId={personId} />}
       {tab === "badges" && <PersonBadges personId={personId} />}
@@ -1488,9 +1496,9 @@ function Templates() {
   const { t, lang } = useSession();
   const h = useHrText();
   const [templates, setTemplates] = useState<Template[]>([]);
-  const [items, setItems] = useState<{ id: string; title: string; category: string | null; needs_signature: boolean; sort: number; active: boolean }[]>([]);
+  const [items, setItems] = useState<{ id: string; title: string; category: string | null; needs_signature: boolean; sort: number; active: boolean; stage: "onboarding" | "offboarding"; auto_check: string | null }[]>([]);
   const [edit, setEdit] = useState<(Omit<Template, "id"> & { id: string | null }) | null>(null);
-  const [newItem, setNewItem] = useState<{ title: string; category: string; needs_signature: boolean } | null>(null);
+  const [newItem, setNewItem] = useState<{ title: string; category: string; needs_signature: boolean; stage: "onboarding" | "offboarding"; auto_check: string } | null>(null);
   const [error, setError] = useState("");
   const load = useCallback(async () => {
     const [a, b] = await Promise.all([
@@ -1616,88 +1624,117 @@ function Templates() {
         ))}
       </div>
 
-      <div className="card stack">
-        <div className="row spread wrap">
-          <h2>{h.checklistItems}</h2>
-          <div className="row">
-            <button type="button" onClick={() => setNewItem({ title: "", category: "", needs_signature: false })}>
-              {h.newItem}
-            </button>
-            {items.length === 0 && (
-              <button
-                type="button"
-                onClick={() => run(async () => must(await supabase.from("onboarding_items").insert(sug.items.map((x, i) => ({ ...x, sort: i + 1 })))))}
-              >
-                {h.suggestedItems}
-              </button>
+      {(["onboarding", "offboarding"] as const).map((stage) => {
+        const list = items.filter((i) => i.stage === stage);
+        return (
+          <div key={stage} className="card stack">
+            <div className="row spread wrap">
+              <h2>{stage === "onboarding" ? h.checklistItems : h.departureList}</h2>
+              <div className="row">
+                <button type="button" onClick={() => setNewItem({ title: "", category: "", needs_signature: false, stage, auto_check: "" })}>
+                  {h.newItem}
+                </button>
+                {list.length === 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      run(async () =>
+                        must(
+                          await supabase
+                            .from("onboarding_items")
+                            .insert(
+                              (stage === "onboarding"
+                                ? sug.items.map((x, i) => ({ title: x.title, category: x.category, needs_signature: x.needs_signature, auto_check: null, sort: i + 1, stage }))
+                                : sug.offboarding.map((x, i) => ({ title: x.title, category: null, needs_signature: false, auto_check: x.auto_check, sort: i + 1, stage }))) as Record<string, unknown>[],
+                            ),
+                        ),
+                      )
+                    }
+                  >
+                    {stage === "onboarding" ? h.suggestedItems : h.suggestedDeparture}
+                  </button>
+                )}
+              </div>
+            </div>
+            {stage === "onboarding" && <p className="small muted">{h.checklistHint}</p>}
+            {newItem?.stage === stage && (
+              <div className="subcard row wrap top">
+                <label className="field grow" htmlFor={`it-title-${stage}`}>
+                  <span>{h.title}</span>
+                  <input id={`it-title-${stage}`} maxLength={150} value={newItem.title} onChange={(e) => setNewItem({ ...newItem, title: e.target.value })} />
+                </label>
+                {stage === "onboarding" ? (
+                  <>
+                    <label className="field" htmlFor="it-cat">
+                      <span>{h.autoCategory}</span>
+                      <select id="it-cat" value={newItem.category} onChange={(e) => setNewItem({ ...newItem, category: e.target.value })}>
+                        <option value="">{h.byHandOnly}</option>
+                        {RECORD_CATEGORIES.filter((c) => c !== "note" && c !== "discipline").map((c) => (
+                          <option key={c} value={c}>
+                            {h.categories[c]}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {newItem.category && (
+                      <label className="check">
+                        <input type="checkbox" checked={newItem.needs_signature} onChange={(e) => setNewItem({ ...newItem, needs_signature: e.target.checked })} />
+                        <span>{h.needsSignature}</span>
+                      </label>
+                    )}
+                  </>
+                ) : (
+                  <label className="check">
+                    <input type="checkbox" checked={newItem.auto_check === "access_revoked"} onChange={(e) => setNewItem({ ...newItem, auto_check: e.target.checked ? "access_revoked" : "" })} />
+                    <span>{h.autoAccessOption}</span>
+                  </label>
+                )}
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={!newItem.title.trim()}
+                  onClick={() =>
+                    run(async () => {
+                      must(
+                        await supabase.from("onboarding_items").insert({
+                          title: newItem.title.trim(),
+                          stage,
+                          category: stage === "onboarding" ? newItem.category || null : null,
+                          needs_signature: stage === "onboarding" && !!newItem.category && newItem.needs_signature,
+                          auto_check: stage === "offboarding" ? newItem.auto_check || null : null,
+                          sort: list.length + 1,
+                        }),
+                      );
+                      setNewItem(null);
+                    })
+                  }
+                >
+                  {h.save}
+                </button>
+              </div>
             )}
-          </div>
-        </div>
-        <p className="small muted">{h.checklistHint}</p>
-        {newItem && (
-          <div className="subcard row wrap top">
-            <label className="field grow" htmlFor="it-title">
-              <span>{h.title}</span>
-              <input id="it-title" maxLength={150} value={newItem.title} onChange={(e) => setNewItem({ ...newItem, title: e.target.value })} />
-            </label>
-            <label className="field" htmlFor="it-cat">
-              <span>{h.autoCategory}</span>
-              <select id="it-cat" value={newItem.category} onChange={(e) => setNewItem({ ...newItem, category: e.target.value })}>
-                <option value="">{h.byHandOnly}</option>
-                {RECORD_CATEGORIES.filter((c) => c !== "note" && c !== "discipline").map((c) => (
-                  <option key={c} value={c}>
-                    {h.categories[c]}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {newItem.category && (
-              <label className="check">
-                <input type="checkbox" checked={newItem.needs_signature} onChange={(e) => setNewItem({ ...newItem, needs_signature: e.target.checked })} />
-                <span>{h.needsSignature}</span>
-              </label>
-            )}
-            <button
-              type="button"
-              className="primary"
-              disabled={!newItem.title.trim()}
-              onClick={() =>
-                run(async () => {
-                  must(
-                    await supabase.from("onboarding_items").insert({
-                      title: newItem.title.trim(),
-                      category: newItem.category || null,
-                      needs_signature: !!newItem.category && newItem.needs_signature,
-                      sort: items.length + 1,
-                    }),
-                  );
-                  setNewItem(null);
-                })
-              }
-            >
-              {h.save}
-            </button>
-          </div>
-        )}
-        {items.map((i) => (
-          <div key={i.id} className="row spread wrap">
-            <span className={i.active ? "" : "muted"}>
-              {i.title}
-              {i.category && (
-                <span className="small muted">
-                  {" "}
-                  · {h.categories[i.category]}
-                  {i.needs_signature ? ` · ${h.needsSignature}` : ""}
+            {list.map((i) => (
+              <div key={i.id} className="row spread wrap">
+                <span className={i.active ? "" : "muted"}>
+                  {i.title}
+                  {i.category && (
+                    <span className="small muted">
+                      {" "}
+                      · {h.categories[i.category]}
+                      {i.needs_signature ? ` · ${h.needsSignature}` : ""}
+                    </span>
+                  )}
+                  {i.auto_check === "access_revoked" && <span className="small muted"> · {h.autoAccess}</span>}
                 </span>
-              )}
-            </span>
-            <label className="check small">
-              <input type="checkbox" checked={i.active} onChange={(e) => run(async () => must(await supabase.from("onboarding_items").update({ active: e.target.checked }).eq("id", i.id)))} />
-              <span>{h.active}</span>
-            </label>
+                <label className="check small">
+                  <input type="checkbox" checked={i.active} onChange={(e) => run(async () => must(await supabase.from("onboarding_items").update({ active: e.target.checked }).eq("id", i.id)))} />
+                  <span>{h.active}</span>
+                </label>
+              </div>
+            ))}
           </div>
-        ))}
-      </div>
+        );
+      })}
     </div>
   );
 }
@@ -1830,6 +1867,475 @@ function TeamBadges() {
               {c.period} · <strong>{data?.locations.find((l) => l.id === c.location_id)?.name}</strong> · {title(c.badge_code)}
             </span>
           ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- information, departure, birthdays
+
+interface Profile {
+  first_name: string;
+  last_name: string;
+  email: string | null;
+  phone: string | null;
+  address_line: string | null;
+  city: string | null;
+  province: string | null;
+  postal_code: string | null;
+  emergency_name: string | null;
+  emergency_relation: string | null;
+  emergency_phone: string | null;
+  birthday_month: number | null;
+  birthday_day: number | null;
+  share_birthday: boolean;
+  updated_at: string | null;
+  updated_by: string | null;
+}
+const PROFILE_FIELDS = ["phone", "address_line", "city", "province", "postal_code", "emergency_name", "emergency_relation", "emergency_phone"] as const;
+
+function useMonths() {
+  const { lang } = useSession();
+  return useMemo(() => Array.from({ length: 12 }, (_, i) => new Date(2000, i, 1).toLocaleDateString(lang === "fr" ? "fr-CA" : "en-CA", { month: "long" })), [lang]);
+}
+
+function Info({ personId }: { personId: string }) {
+  const { t } = useSession();
+  const h = useHrText();
+  const fmt = useFmt();
+  const months = useMonths();
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const [edit, setEdit] = useState<Profile | null>(null);
+  const [error, setError] = useState("");
+  const [msg, setMsg] = useState("");
+  const load = useCallback(async () => {
+    const { data, error: err } = await supabase.rpc("person_profile", { p_person_id: personId });
+    if (err || !data?.ok) setError(err ? friendly(err, t) : t.error);
+    setProfile(data?.profile ?? null);
+  }, [personId, t]);
+  useEffect(() => {
+    load();
+  }, [load]);
+  if (!profile) return <p className="muted">{t.loading}</p>;
+  const label: Record<(typeof PROFILE_FIELDS)[number], string> = {
+    phone: h.phone,
+    address_line: h.address,
+    city: h.city,
+    province: h.province,
+    postal_code: h.postalCode,
+    emergency_name: `${h.emergency} · ${h.emergencyName}`,
+    emergency_relation: `${h.emergency} · ${h.emergencyRelation}`,
+    emergency_phone: `${h.emergency} · ${h.emergencyPhone}`,
+  };
+  const empty = PROFILE_FIELDS.every((f) => !profile[f]) && !profile.birthday_month;
+  async function save() {
+    if (!edit) return;
+    setError("");
+    const { data, error: err } = await supabase.rpc("update_person_profile", { p_person_id: personId, p: edit });
+    if (err || !data?.ok) return setError(err ? friendly(err, t) : (data?.reason ?? t.error));
+    setEdit(null);
+    setMsg(h.saved);
+    load();
+  }
+  if (edit) {
+    return (
+      <div className="card stack">
+        {error && <p className="error">{error}</p>}
+        <div className="grid2">
+          {PROFILE_FIELDS.map((f) => (
+            <label key={f} className="field" htmlFor={`pf-${f}`}>
+              <span>{label[f]}</span>
+              <input id={`pf-${f}`} maxLength={200} value={edit[f] ?? ""} onChange={(e) => setEdit({ ...edit, [f]: e.target.value })} />
+            </label>
+          ))}
+          <label className="field" htmlFor="pf-month">
+            <span>
+              {h.birthday} · {h.month}
+            </span>
+            <select id="pf-month" value={edit.birthday_month ?? ""} onChange={(e) => setEdit({ ...edit, birthday_month: e.target.value ? Number(e.target.value) : null })}>
+              <option value="">—</option>
+              {months.map((m, i) => (
+                <option key={i} value={i + 1}>
+                  {m}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field" htmlFor="pf-day">
+            <span>
+              {h.birthday} · {h.day}
+            </span>
+            <input id="pf-day" type="number" min={1} max={31} value={edit.birthday_day ?? ""} onChange={(e) => setEdit({ ...edit, birthday_day: e.target.value ? Number(e.target.value) : null })} />
+          </label>
+        </div>
+        <label className="check">
+          <input type="checkbox" checked={edit.share_birthday} onChange={(e) => setEdit({ ...edit, share_birthday: e.target.checked })} />
+          <span>{h.shareBirthday}</span>
+        </label>
+        <div className="row">
+          <button type="button" className="primary" onClick={save}>
+            {h.save}
+          </button>
+          <button type="button" onClick={() => setEdit(null)}>
+            {h.cancel}
+          </button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="card stack">
+      {msg && <p className="notice">{msg}</p>}
+      {error && <p className="error">{error}</p>}
+      {empty && <p className="muted">{h.noInfo}</p>}
+      <dl className="facts proof">
+        <dt>{h.email}</dt>
+        <dd>{profile.email ?? "—"}</dd>
+        <dt>{h.phone}</dt>
+        <dd>{profile.phone ?? "—"}</dd>
+        <dt>{h.address}</dt>
+        <dd>{[profile.address_line, profile.city, profile.province, profile.postal_code].filter(Boolean).join(", ") || "—"}</dd>
+        <dt>{h.emergency}</dt>
+        <dd>{[profile.emergency_name, profile.emergency_relation, profile.emergency_phone].filter(Boolean).join(" · ") || "—"}</dd>
+        <dt>{h.birthday}</dt>
+        <dd>
+          {profile.birthday_month ? `${profile.birthday_day} ${months[profile.birthday_month - 1]}` : "—"}
+          {profile.birthday_month && !profile.share_birthday ? ` · ${h.notShared}` : ""}
+        </dd>
+      </dl>
+      {profile.updated_at && <p className="small muted">{h.updated(fmt.date(profile.updated_at), profile.updated_by ?? "")}</p>}
+      <button type="button" style={{ justifySelf: "start", alignSelf: "flex-start" }} onClick={() => setEdit({ ...profile })}>
+        {h.edit}
+      </button>
+    </div>
+  );
+}
+
+interface OffboardingState {
+  offboarding: { last_day: string; reason: string; notes: string | null; revoke_access_on: string | null; started_by: string | null; started_at: string; completed_at: string | null } | null;
+  access_revoked_at: string | null;
+  access_revoked_by: string | null;
+  has_login: boolean;
+  items: { id: string; title: string; auto_check: string | null; done: boolean; manual: boolean; checked_at: string | null }[];
+}
+
+function Departure({ personId }: { personId: string }) {
+  const { t } = useSession();
+  const h = useHrText();
+  const fmt = useFmt();
+  const [state, setState] = useState<OffboardingState | null>(null);
+  const [form, setForm] = useState({ last_day: today(), reason: "resignation", notes: "", revoke: "after_last_day" });
+  const [error, setError] = useState("");
+  const [msg, setMsg] = useState("");
+  const load = useCallback(async () => {
+    const { data, error: err } = await supabase.rpc("person_offboarding", { p_person_id: personId });
+    if (err || !data?.ok) return setError(err ? friendly(err, t) : t.error);
+    setState(data as OffboardingState);
+  }, [personId, t]);
+  useEffect(() => {
+    load();
+  }, [load]);
+  const call = async (fn: string, args: Record<string, unknown>, done?: (res: Record<string, unknown>) => void) => {
+    setError("");
+    setMsg("");
+    const { data, error: err } = await supabase.rpc(fn, args);
+    if (err || !data?.ok) return setError(err ? friendly(err, t) : data?.reason === "owner" ? h.ownerCantLeave : (data?.reason ?? t.error));
+    done?.(data);
+    await load();
+  };
+  if (!state) return error ? <p className="error">{error}</p> : <p className="muted">{t.loading}</p>;
+  const o = state.offboarding;
+  const access = (
+    <div className="row spread wrap">
+      <span>
+        {state.access_revoked_at ? (
+          <span className="pill muted-pill">{h.accessOff(fmt.date(state.access_revoked_at))}</span>
+        ) : o?.revoke_access_on ? (
+          <span className="pill warn">{h.accessOffPlanned(fmt.date(o.revoke_access_on))}</span>
+        ) : (
+          <span className="pill ok">{h.accessOn}</span>
+        )}
+        {!state.has_login && <span className="small muted"> · {h.noLogin}</span>}
+      </span>
+      {state.access_revoked_at ? (
+        <button type="button" onClick={() => call("set_access", { p_person_id: personId, p_on: true })}>
+          {h.turnOn}
+        </button>
+      ) : (
+        <button type="button" className="danger" onClick={() => window.confirm(h.confirmTurnOff) && call("set_access", { p_person_id: personId, p_on: false })}>
+          {h.turnOff}
+        </button>
+      )}
+    </div>
+  );
+  if (!o) {
+    return (
+      <div className="stack">
+        {error && <p className="error">{error}</p>}
+        <div className="card stack-sm">{access}</div>
+        <div className="card stack">
+          <h2>{h.startDeparture}</h2>
+          <p className="small muted">{h.departureHint}</p>
+          <div className="grid2">
+            <label className="field" htmlFor="off-day">
+              <span>{h.lastDay}</span>
+              <input id="off-day" type="date" value={form.last_day} onChange={(e) => setForm({ ...form, last_day: e.target.value })} />
+            </label>
+            <label className="field" htmlFor="off-reason">
+              <span>{h.reason}</span>
+              <select id="off-reason" value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })}>
+                {Object.entries(h.reasons).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <label className="field" htmlFor="off-notes">
+            <span>{h.privateNotes}</span>
+            <textarea id="off-notes" rows={3} maxLength={3000} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} />
+          </label>
+          <fieldset className="stack-sm">
+            <legend className="small">{h.revokeWhen}</legend>
+            {Object.entries(h.revokeOptions).map(([k, v]) => (
+              <label key={k} className="check">
+                <input type="radio" name="off-revoke" checked={form.revoke === k} onChange={() => setForm({ ...form, revoke: k })} />
+                <span>{v}</span>
+              </label>
+            ))}
+          </fieldset>
+          <button
+            type="button"
+            className="primary"
+            style={{ justifySelf: "start", alignSelf: "flex-start" }}
+            disabled={!form.last_day}
+            onClick={() =>
+              call("start_offboarding", { p_person_id: personId, p_last_day: form.last_day, p_reason: form.reason, p_notes: form.notes || null, p_revoke: form.revoke }, (res) =>
+                setMsg(h.employmentsEnded(Number(res.employments_ended ?? 0))),
+              )
+            }
+          >
+            {h.startDeparture}
+          </button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="stack">
+      {msg && <p className="notice">{msg}</p>}
+      {error && <p className="error">{error}</p>}
+      <div className="card stack-sm">
+        <strong>{h.departureOn(fmt.date(o.last_day))}</strong>
+        <span className="small muted">
+          {h.reasons[o.reason]}
+          {o.started_by ? ` · ${o.started_by}` : ""}
+          {o.completed_at ? ` · ${h.completed(fmt.date(o.completed_at))}` : ""}
+        </span>
+        {o.notes && <p className="pre small">{o.notes}</p>}
+        {access}
+      </div>
+      <div className="card stack">
+        <h2>{h.departureList}</h2>
+        {state.items.length === 0 && <p className="muted">{h.noDepartureItems}</p>}
+        {state.items.map((i) => (
+          <label key={i.id} className="check">
+            <input
+              type="checkbox"
+              checked={i.done}
+              disabled={!!i.auto_check}
+              onChange={async (e) => {
+                const checked = e.target.checked;
+                setState({ ...state, items: state.items.map((x) => (x.id === i.id ? { ...x, done: checked, manual: checked } : x)) });
+                await supabase.rpc("check_onboarding_item", { p_person_id: personId, p_item_id: i.id, p_done: checked });
+                load();
+              }}
+            />
+            <span>
+              {i.title}
+              {i.auto_check && <span className="small muted"> · {h.autoAccess}</span>}
+              {i.done && i.checked_at && <span className="small muted"> · {fmt.date(i.checked_at)}</span>}
+            </span>
+          </label>
+        ))}
+        <div className="row wrap">
+          {o.completed_at ? (
+            <button type="button" onClick={() => call("complete_offboarding", { p_person_id: personId, p_done: false })}>
+              {h.reopen}
+            </button>
+          ) : (
+            <button type="button" className="primary" onClick={() => call("complete_offboarding", { p_person_id: personId, p_done: true })}>
+              {h.complete}
+            </button>
+          )}
+          <button type="button" className="link danger" onClick={() => window.confirm(h.confirmCancel) && call("cancel_offboarding", { p_person_id: personId })}>
+            {h.cancelDeparture}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface BirthdaySettings {
+  auto_message: boolean;
+  from_owner: boolean;
+  from_managers: boolean;
+  message_fr: string;
+  message_en: string;
+  remind_days: number;
+  post_in_channel: boolean;
+}
+
+function Birthdays({ onOpen }: { onOpen: (personId: string) => void }) {
+  const { t, data } = useSession();
+  const h = useHrText();
+  const fmt = useFmt();
+  const months = useMonths();
+  const isOwner = !!data?.roles.some((r) => r.person_id === data.me.id && r.role === "owner");
+  const isManager = !!data?.roles.some((r) => r.person_id === data.me.id);
+  const [list, setList] = useState<{ person_id: string; name: string; month: number; day: number; next: string; share: boolean; today: boolean; clinics: string | null }[]>([]);
+  const [missing, setMissing] = useState<{ person_id: string; name: string }[]>([]);
+  const [settings, setSettings] = useState<BirthdaySettings | null>(null);
+  const [mine, setMine] = useState<{ send: boolean; message_fr: string; message_en: string }>({ send: true, message_fr: "", message_en: "" });
+  const [error, setError] = useState("");
+  const [msg, setMsg] = useState("");
+  const defaults: BirthdaySettings = {
+    auto_message: false,
+    from_owner: true,
+    from_managers: true,
+    message_fr: "Bonne fête {name}! Toute l'équipe te souhaite une très belle journée. 🎂",
+    message_en: "Happy birthday {name}! The whole team wishes you a wonderful day. 🎂",
+    remind_days: 3,
+    post_in_channel: true,
+  };
+  const load = useCallback(async () => {
+    const [u, m, s, my] = await Promise.all([
+      supabase.rpc("upcoming_birthdays", { p_days: 60 }),
+      supabase.rpc("missing_birthdays"),
+      supabase.from("birthday_settings").select("*").maybeSingle(),
+      supabase.from("birthday_sender_settings").select("send, message_fr, message_en").maybeSingle(),
+    ]);
+    setList(u.data ?? []);
+    setMissing(m.data ?? []);
+    setSettings((s.data as BirthdaySettings | null) ?? defaults);
+    if (my.data) setMine({ send: my.data.send, message_fr: my.data.message_fr ?? "", message_en: my.data.message_en ?? "" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    load();
+  }, [load]);
+  async function saveSettings() {
+    if (!settings || !data) return;
+    setError("");
+    setMsg("");
+    const { error: err } = await supabase.from("birthday_settings").upsert({ account_id: data.me.account_id, ...settings, updated_at: new Date().toISOString() });
+    if (err) return setError(friendly(err, t));
+    setMsg(h.saved);
+  }
+  async function saveMine() {
+    setError("");
+    setMsg("");
+    const { data: res, error: err } = await supabase.rpc("set_my_birthday_message", { p_send: mine.send, p_message_fr: mine.message_fr || null, p_message_en: mine.message_en || null });
+    if (err || !res?.ok) return setError(err ? friendly(err, t) : t.error);
+    setMsg(h.saved);
+  }
+  return (
+    <div className="stack">
+      {msg && <p className="notice">{msg}</p>}
+      {error && <p className="error">{error}</p>}
+      <div className="card stack-sm">
+        <h2>{h.upcomingBirthdays}</h2>
+        {list.length === 0 && <p className="muted">{h.noBirthdays}</p>}
+        {list.map((b) => (
+          <div key={b.person_id} className="row spread wrap">
+            <span>
+              <strong>{b.today ? `🎂 ${h.today}` : fmt.date(b.next)}</strong> · {b.name}
+              <span className="small muted">
+                {" "}
+                · {b.day} {months[b.month - 1]}
+                {b.clinics ? ` · ${b.clinics}` : ""}
+                {!b.share ? ` · ${h.notShared}` : ""}
+              </span>
+            </span>
+            <button type="button" className="link" onClick={() => onOpen(b.person_id)}>
+              {h.open}
+            </button>
+          </div>
+        ))}
+      </div>
+      {missing.length > 0 && (
+        <div className="card stack-sm">
+          <h2>{h.missingBirthdays}</h2>
+          <p className="small muted">{h.missingHint}</p>
+          <p className="small">{missing.map((m) => m.name).join(", ")}</p>
+        </div>
+      )}
+      {settings && (
+        <div className="card stack">
+          <h2>{h.birthdaySettings}</h2>
+          {!isOwner && <p className="small muted">{h.ownerOnly}</p>}
+          <fieldset className="stack-sm" disabled={!isOwner}>
+            <label className="check">
+              <input type="checkbox" checked={settings.auto_message} onChange={(e) => setSettings({ ...settings, auto_message: e.target.checked })} />
+              <span>{h.autoMessage}</span>
+            </label>
+            <div className="row wrap">
+              <label className="check">
+                <input type="checkbox" checked={settings.from_owner} onChange={(e) => setSettings({ ...settings, from_owner: e.target.checked })} />
+                <span>{h.fromOwner}</span>
+              </label>
+              <label className="check">
+                <input type="checkbox" checked={settings.from_managers} onChange={(e) => setSettings({ ...settings, from_managers: e.target.checked })} />
+                <span>{h.fromManagers}</span>
+              </label>
+            </div>
+            <label className="field" htmlFor="bd-fr">
+              <span>{h.messageFr}</span>
+              <textarea id="bd-fr" rows={2} maxLength={500} value={settings.message_fr} onChange={(e) => setSettings({ ...settings, message_fr: e.target.value })} />
+            </label>
+            <label className="field" htmlFor="bd-en">
+              <span>{h.messageEn}</span>
+              <textarea id="bd-en" rows={2} maxLength={500} value={settings.message_en} onChange={(e) => setSettings({ ...settings, message_en: e.target.value })} />
+            </label>
+            <p className="small muted">{h.nameHint}</p>
+            <label className="field" htmlFor="bd-days" style={{ maxWidth: 420 }}>
+              <span>{h.remindDays}</span>
+              <input id="bd-days" type="number" min={0} max={14} value={settings.remind_days} onChange={(e) => setSettings({ ...settings, remind_days: Math.min(14, Math.max(0, Number(e.target.value) || 0)) })} />
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={settings.post_in_channel} onChange={(e) => setSettings({ ...settings, post_in_channel: e.target.checked })} />
+              <span>{h.postInChannel}</span>
+            </label>
+            {isOwner && (
+              <button type="button" className="primary" style={{ justifySelf: "start", alignSelf: "flex-start" }} onClick={saveSettings}>
+                {h.save}
+              </button>
+            )}
+          </fieldset>
+        </div>
+      )}
+      {isManager && (
+        <div className="card stack">
+          <h2>{h.myMessage}</h2>
+          <label className="check">
+            <input type="checkbox" checked={mine.send} onChange={(e) => setMine({ ...mine, send: e.target.checked })} />
+            <span>{h.mySend}</span>
+          </label>
+          <p className="small muted">{h.myMessageHint}</p>
+          <label className="field" htmlFor="my-fr">
+            <span>{h.messageFr}</span>
+            <textarea id="my-fr" rows={2} maxLength={500} value={mine.message_fr} placeholder={settings?.message_fr} onChange={(e) => setMine({ ...mine, message_fr: e.target.value })} />
+          </label>
+          <label className="field" htmlFor="my-en">
+            <span>{h.messageEn}</span>
+            <textarea id="my-en" rows={2} maxLength={500} value={mine.message_en} placeholder={settings?.message_en} onChange={(e) => setMine({ ...mine, message_en: e.target.value })} />
+          </label>
+          <button type="button" style={{ justifySelf: "start", alignSelf: "flex-start" }} onClick={saveMine}>
+            {h.save}
+          </button>
         </div>
       )}
     </div>
