@@ -138,6 +138,36 @@ if (prof?.ok !== true) problems.push(`update_my_profile: ${JSON.stringify(prof)}
 const ns = await check("my_notification_settings", sb.rpc("my_notification_settings"));
 if (ns?.share_badges !== true || ns?.chat_push === undefined) problems.push(`notification settings: ${JSON.stringify(ns)}`);
 
+// ---- Dec 8: banks, checklists, feedback, office requests, events, chat photo, multi-day leave
+console.log("Marie (Dec 8)");
+await check("my_balances", sb.rpc("my_balances"));
+await check("my_punch_state (auto_out_at)", sb.rpc("my_punch_state"));
+const lists = await check("my_task_lists", sb.rpc("my_task_lists", { p_location_id: locIds[0] }));
+if (lists?.length) {
+  const l = lists[0];
+  const answers = Object.fromEntries(l.items.map((i) => [i.id, i.type === "check" ? "true" : i.type === "yesno" ? "yes" : i.type === "number" ? String(i.min ?? 1) : "ok"]));
+  await check("save_task_run (done)", sb.rpc("save_task_run", { p_list_id: l.id, p_run_id: null, p_answers: answers, p_complete: true }));
+}
+await check("my_pending_feedback", sb.rpc("my_pending_feedback"));
+const help = await check("create_help_request", sb.rpc("create_help_request", { p_location_id: locIds[0], p_category: "supplies", p_title: "Gants M", p_body: "Plus de gants taille M", p_urgency: "normal" }));
+await check("my help requests", sb.from("help_requests").select("*").eq("person_id", me.id));
+if (help?.id) await check("comment_help_request", sb.rpc("comment_help_request", { p_id: help.id, p_body: "Merci" }));
+const events = await check("my_events", sb.rpc("my_events"));
+if (events?.length) await check("respond_event", sb.rpc("respond_event", { p_id: events[0].id, p_response: "yes" }));
+const lt = (await sb.from("leave_types").select("id, category").eq("active", true)).data?.find((x) => x.category === "personal");
+await check("request_leave (several days, with times)", sb.rpc("request_leave", { p_leave_type_id: lt.id, p_start: "2027-06-07", p_end: "2027-06-09", p_start_time: "13:00", p_end_time: "12:00", p_reason: null }), false);
+const dm = await check("start_direct_chat (Julie)", sb.rpc("start_direct_chat", { p_person_id: (await sb.from("persons").select("id").eq("first_name", "Julie").single()).data.id }));
+if (dm?.id) {
+  const path = `${me.account_id}/chat/${dm.id}/${Date.now()}-photo.jpg`;
+  const up = await sb.storage.from("workforce").upload(path, new Uint8Array([255, 216, 255, 224]), { contentType: "image/jpeg" });
+  if (up.error) problems.push(`chat photo upload: ${up.error.message}`);
+  await check("send_chat_message (photo)", sb.rpc("send_chat_message", { p_conversation_id: dm.id, p_body: "", p_attachment: { path, name: "photo.jpg", mime: "image/jpeg", size: 4 } }));
+  const page = await check("chat_messages_page (photo)", sb.rpc("chat_messages_page", { p_conversation_id: dm.id, p_before: null, p_limit: 5 }));
+  if (!page?.messages?.[0]?.attachment) problems.push("chat photo not returned");
+  const signed = await sb.storage.from("workforce").createSignedUrl(path, 60);
+  if (signed.error) problems.push(`chat photo signed url: ${signed.error.message}`);
+}
+
 // ---- Tony on the phone (manager tools)
 console.log("Tony (manager tools)");
 const t = await client("tony@example.com");
