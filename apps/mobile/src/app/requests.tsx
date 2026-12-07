@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { DateTimeField } from "../components/DateTimeField";
 import { BalanceLine, useMyBalances } from "../components/MyBalances";
+import { OfficeRequests } from "../components/OfficeRequests";
 import { Button, Card, Label, Muted, Result, Segmented, Tag } from "../components/ui";
 import { fmtDay, fmtTime } from "../format";
 import { useMyClinics, useSession } from "../session";
@@ -649,6 +650,7 @@ export default function RequestsScreen() {
           </Card>
         </>
       )}
+      <OfficeRequests />
     </ScrollView>
   );
 }

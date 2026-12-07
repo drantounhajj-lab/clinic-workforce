@@ -1,0 +1,81 @@
+/** Wording for shift feedback, office requests and events on the phone. */
+import { useSession } from "./session";
+
+const en = {
+  // feedback
+  howWasShift: "How was your shift?",
+  moods: ["Very hard", "Hard", "OK", "Good", "Great"],
+  tags: { busy: "Very busy", understaffed: "Not enough staff", late_patients: "Patients late", equipment: "Equipment problem", difficult_patient: "Difficult patient", great_team: "Great team", learned: "Learned something", calm: "Calm" } as Record<string, string>,
+  comment: "Anything to add? (optional)",
+  anonymous: "Send without my name",
+  anonymousHint: "Your manager sees the answer without your name.",
+  send: "Send",
+  skip: "Not now",
+  thanks: "Thanks for telling us.",
+  // office requests
+  office: "Requests to the office",
+  newRequest: "New request",
+  category: "About",
+  categories: { equipment: "Broken equipment", supplies: "Supplies", orthotics: "Orthotic material", it: "Computer / phone", facility: "Building", hr: "HR / pay", other: "Other" } as Record<string, string>,
+  title: "What's needed",
+  details: "Details (optional)",
+  urgency: "Urgency",
+  urgencies: { low: "Low", normal: "Normal", high: "Urgent" } as Record<string, string>,
+  clinic: "Clinic",
+  sendRequest: "Send the request",
+  sent: "Sent. You'll be told when it moves.",
+  statuses: { open: "Open", in_progress: "In progress", done: "Done", cancelled: "Cancelled" } as Record<string, string>,
+  noRequests: "No requests.",
+  addComment: "Add a comment",
+  cancelRequest: "Cancel the request",
+  close: "Close",
+  hrNote: "HR requests go only to the people who handle your file.",
+  // events
+  events: "Events",
+  going: (n: number) => `${n} going`,
+  yes: "Going",
+  no: "Not going",
+  maybe: "Maybe",
+  cancelled: "Cancelled",
+  addToCalendar: "Add to calendar",
+};
+const fr: typeof en = {
+  howWasShift: "Comment s'est passé votre quart?",
+  moods: ["Très difficile", "Difficile", "Correct", "Bien", "Excellent"],
+  tags: { busy: "Très occupé", understaffed: "Pas assez de personnel", late_patients: "Patients en retard", equipment: "Problème d'équipement", difficult_patient: "Patient difficile", great_team: "Belle équipe", learned: "Appris quelque chose", calm: "Calme" },
+  comment: "Quelque chose à ajouter? (facultatif)",
+  anonymous: "Envoyer sans mon nom",
+  anonymousHint: "Votre gestionnaire voit la réponse sans votre nom.",
+  send: "Envoyer",
+  skip: "Pas maintenant",
+  thanks: "Merci de nous le dire.",
+  office: "Demandes au bureau",
+  newRequest: "Nouvelle demande",
+  category: "Sujet",
+  categories: { equipment: "Équipement brisé", supplies: "Fournitures", orthotics: "Matériel d'orthèses", it: "Ordinateur / téléphone", facility: "Bâtiment", hr: "RH / paie", other: "Autre" },
+  title: "Ce qu'il faut",
+  details: "Détails (facultatif)",
+  urgency: "Urgence",
+  urgencies: { low: "Faible", normal: "Normale", high: "Urgente" },
+  clinic: "Clinique",
+  sendRequest: "Envoyer la demande",
+  sent: "Envoyée. Vous serez avisé quand elle avancera.",
+  statuses: { open: "Ouverte", in_progress: "En cours", done: "Réglée", cancelled: "Annulée" },
+  noRequests: "Aucune demande.",
+  addComment: "Ajouter un commentaire",
+  cancelRequest: "Annuler la demande",
+  close: "Fermer",
+  hrNote: "Les demandes RH vont seulement aux personnes qui gèrent votre dossier.",
+  events: "Événements",
+  going: (n) => `${n} présent${n > 1 ? "s" : ""}`,
+  yes: "J'y serai",
+  no: "Absent",
+  maybe: "Peut-être",
+  cancelled: "Annulé",
+  addToCalendar: "Ajouter au calendrier",
+};
+
+export function useOpsText() {
+  const { lang } = useSession();
+  return lang === "fr" ? fr : en;
+}

@@ -1,4 +1,5 @@
 import { useFocusEffect } from "expo-router";
+import { Events } from "../components/Events";
 import { useCallback, useState } from "react";
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SwapSheet } from "../components/SwapSheet";
@@ -173,6 +174,8 @@ export default function ScheduleScreen() {
       }
     >
       {error ? <Text style={styles.error}>{error}</Text> : null}
+
+      <Events />
 
       {!calendarOn && shifts.length > 0 && (
         <Card>

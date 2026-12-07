@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Modal, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Checklists } from "../components/Checklists";
+import { ShiftFeedback } from "../components/ShiftFeedback";
 import { Button, Card, Label, Muted, Result, Segmented, Tag } from "../components/ui";
 import { fmtDay, fmtDistance, fmtTime } from "../format";
 import { reasonText } from "../i18n";
@@ -35,6 +36,7 @@ export default function ClockScreen() {
   const [queued, setQueued] = useState<QueuedPunch[]>([]);
   const [action, setAction] = useState<PunchKind | null>(null);
   const [loadedAt, setLoadedAt] = useState(0);
+  const [punchCount, setPunchCount] = useState(0);
 
   const load = useCallback(async () => {
     if (!me) return;
@@ -108,6 +110,7 @@ export default function ClockScreen() {
       setAction(null);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
       load();
+      if (r.kind === "out") setPunchCount((n) => n + 1);
     } else {
       setOutcome({
         ok: false,
@@ -266,6 +269,8 @@ export default function ClockScreen() {
         <Button title={t.byQr} onPress={startScan} />
         {outcome && <Result ok={outcome.ok} title={outcome.title} lines={outcome.lines} />}
       </Card>
+
+      <ShiftFeedback refreshKey={punchCount} />
 
       <Checklists locationId={clinic?.id} />
 

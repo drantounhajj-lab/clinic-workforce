@@ -66,6 +66,7 @@ export interface Location {
   early_punch_limit_min: number;
   late_alert_minutes: number | null;
   auto_out_after_minutes: number | null;
+  shift_feedback?: boolean;
 }
 
 export interface LocationWifi {

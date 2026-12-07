@@ -2393,3 +2393,81 @@ describe("Dec 8: shift checklists and the managers' log book", () => {
     expect(res.resolved_by).toBe((await db.admin<{ id: string }>("select id from public.persons where user_id = $1", [tony.id]))[0].id);
   });
 });
+
+describe("Dec 8: shift feedback, office requests, events", () => {
+  const outPunch = async (who: string, emp: string, minutesAgo: number) =>
+    (await db.admin<{ id: string }>("insert into public.punches (account_id, person_id, employment_id, location_id, kind, method, occurred_at) select account_id, $1, $2, $3, 'out', 'manual', now() - make_interval(mins => $4) from public.persons where id = $1 returning id",
+      [who, emp, ids.gat, minutesAgo]))[0].id;
+
+  it("after punching out: one tap; a 1 alerts managers; anonymous hides the name; 3 low in a row alert HR", async () => {
+    await db.admin("insert into public.punches (account_id, person_id, employment_id, location_id, kind, method, occurred_at) select account_id, $1, $2, $3, 'in', 'manual', now() - interval '9 hours' from public.persons where id = $1", [ids.marie, ids.empMarie, ids.gat]);
+    const p1 = await outPunch(ids.marie, ids.empMarie, 0);
+    expect(await db.rpc(marie, "my_pending_feedback")).toMatchObject({ punch_id: p1 });
+    expect(await db.rpc(luc, "submit_shift_feedback", [p1, 4, [], null, false])).toMatchObject({ ok: false });
+    expect(await db.rpc(marie, "submit_shift_feedback", [p1, 6, [], null, false])).toMatchObject({ ok: false, reason: "invalid" });
+    expect(await db.rpc(marie, "submit_shift_feedback", [p1, 1, ["understaffed"], "Seule à la réception", true])).toMatchObject({ ok: true });
+    expect(await db.rpc(marie, "submit_shift_feedback", [p1, 3, [], null, false])).toMatchObject({ ok: false, reason: "already" });
+    expect(await db.rpc(marie, "my_pending_feedback")).toBeNull();
+    const alert = await db.admin<{ body: string }>("select body from app.notifications where person_id = $1 and title = 'Quart difficile' order by created_at desc limit 1", [ids.julie]);
+    expect(alert[0].body).toBe("Quelqu'un a trouvé son quart difficile (Gatineau) : « Seule à la réception »");
+    const report = await db.rpc<{ name: string | null; mood: number }[]>(julie, "feedback_report", ["2020-01-01", "2100-01-01"]);
+    expect(report[0]).toMatchObject({ mood: 1, name: null });
+    expect(await db.rpc(luc, "feedback_report", ["2020-01-01", "2100-01-01"])).toEqual([]);
+    expect(await db.as(julie, "select 1 from public.shift_feedback")).toHaveLength(0); // only through the report
+    for (const ago of [3, 2]) {
+      const p = await outPunch(ids.marie, ids.empMarie, ago * 60);
+      await db.admin("insert into public.shift_feedback (account_id, person_id, location_id, punch_id, date, mood) select account_id, $1, $2, $3, current_date, 2 from public.persons where id = $1", [ids.marie, ids.gat, p]);
+    }
+    await db.admin("delete from public.shift_feedback where punch_id = $1", [p1]);
+    expect(await db.rpc(marie, "submit_shift_feedback", [p1, 2, [], null, false])).toMatchObject({ ok: true });
+    expect(await db.admin("select 1 from app.notifications where person_id = $1 and title = 'À surveiller'", [ids.julie])).toHaveLength(1);
+  });
+
+  it("office requests: routed per category, status and comments tell the other side; HR requests stay with HR", async () => {
+    const r = await db.rpc<{ ok: boolean; id: string }>(marie, "create_help_request", [ids.gat, "equipment", "Fauteuil 2 ne monte plus", "Bruit au moteur", "high"]);
+    expect(r.ok).toBe(true);
+    expect(await db.admin("select 1 from app.notifications where person_id = $1 and title = 'Demande urgente : Fauteuil 2 ne monte plus'", [ids.julie])).toHaveLength(1);
+    expect(await db.rpc(luc, "create_help_request", [ids.gat, "equipment", "x", null, "normal"])).toMatchObject({ ok: false });
+    expect(await db.as(luc, "select 1 from public.help_requests where id = $1", [r.id])).toHaveLength(0);
+    expect(await db.as(julie, "select 1 from public.help_requests where id = $1", [r.id])).toHaveLength(1);
+    expect(await db.rpc(luc, "update_help_request", [r.id, "done", false])).toMatchObject({ ok: false });
+    expect(await db.rpc(julie, "update_help_request", [r.id, "in_progress", true])).toMatchObject({ ok: true });
+    expect(await db.admin("select 1 from app.notifications where person_id = $1 and title = 'Votre demande : en cours'", [ids.marie])).toHaveLength(1);
+    expect(await db.rpc(marie, "comment_help_request", [r.id, "Merci!"])).toMatchObject({ ok: true });
+    expect(await db.admin("select body from app.notifications where person_id = $1 and title = 'Demande : Fauteuil 2 ne monte plus'", [ids.julie])).toEqual([{ body: "Marie Tremblay : Merci!" }]);
+    expect(await db.as(marie, "select body from public.help_comments where request_id = $1", [r.id])).toEqual([{ body: "Merci!" }]);
+    // A route: orthotic material goes to Luc (e.g. the lab contact), even for Gatineau
+    await db.as(tony, "insert into public.help_routes (category, person_id) values ('orthotics', $1)", [ids.luc]);
+    const o = await db.rpc<{ id: string }>(marie, "create_help_request", [ids.gat, "orthotics", "Plus de mousse EVA 3 mm", null, "normal"]);
+    expect(await db.admin("select 1 from app.notifications where person_id = $1 and title = 'Nouvelle demande : Plus de mousse EVA 3 mm'", [ids.luc])).toHaveLength(1);
+    expect(await db.as(luc, "select 1 from public.help_requests where id = $1", [o.id])).toHaveLength(1);
+    // HR: the person's HR contacts only (the clinic manager here), not every scheduler
+    const h = await db.rpc<{ id: string }>(marie, "create_help_request", [ids.gat, "hr", "Question sur ma paie", null, "low"]);
+    expect(await db.as(julie, "select 1 from public.help_requests where id = $1", [h.id])).toHaveLength(1);
+    expect(await db.rpc(marie, "update_help_request", [h.id, "cancelled", false])).toMatchObject({ ok: true });
+  });
+
+  it("events: invitations by clinic and position, RSVP, reminders the day before, attendance", async () => {
+    const r = await db.rpc<{ ok: boolean; id: string }>(julie, "save_event",
+      [null, "Réunion d'équipe", "Bilan de l'année", "Salle 2", (await db.admin<{ t: string }>("select (now() + interval '24 hours')::text t"))[0].t,
+       (await db.admin<{ t: string }>("select (now() + interval '25 hours')::text t"))[0].t, [ids.gat], [], true]);
+    expect(r.ok).toBe(true);
+    expect(await db.rpc(julie, "save_event", [null, "Party", null, null, "2027-01-01 18:00-05", "2027-01-01 23:00-05", [ids.gat, ids.ott], [], true])).toMatchObject({ ok: false, reason: "not_allowed" });
+    expect((await db.admin<{ title: string }>("select title from app.notifications where person_id = $1 and data->>'event_id' = $2", [ids.marie, r.id]))[0].title).toBe("Invitation : Réunion d'équipe");
+    expect(await db.rpc(luc, "my_events")).toEqual([]);
+    expect(await db.rpc(luc, "respond_event", [r.id, "yes"])).toMatchObject({ ok: false });
+    expect(await db.rpc(marie, "respond_event", [r.id, "yes"])).toMatchObject({ ok: true });
+    expect((await db.rpc<{ response: string; going: number }[]>(marie, "my_events")).find((x) => x.response === "yes")).toMatchObject({ going: 1 });
+    expect(await db.as(marie, "select 1 from public.events where id = $1", [r.id])).toHaveLength(1);
+    expect(await db.as(luc, "select 1 from public.events where id = $1", [r.id])).toHaveLength(0);
+    expect(await db.admin("select app.event_reminders() n")).toEqual([{ n: 1 }]);
+    expect(await db.admin("select app.event_reminders() n")).toEqual([{ n: 0 }]);
+    expect(await db.admin("select 1 from app.notifications where person_id = $1 and title = 'Demain : Réunion d''équipe'", [ids.marie])).toHaveLength(1);
+    const ov = await db.rpc<{ id: string; people: { person_id: string; response: string | null }[] }[]>(julie, "events_overview", ["2020-01-01"]);
+    expect(ov.find((x) => x.id === r.id)?.people.find((p) => p.person_id === ids.marie)?.response).toBe("yes");
+    expect(await db.rpc(julie, "mark_attendance", [r.id, ids.marie, true])).toMatchObject({ ok: true });
+    expect(await db.rpc(marie, "mark_attendance", [r.id, ids.marie, true])).toMatchObject({ ok: false });
+    expect(await db.rpc(julie, "cancel_event", [r.id])).toMatchObject({ ok: true });
+    expect((await db.admin<{ title: string }>("select title from app.notifications where person_id = $1 and data->>'event_id' = $2 order by created_at desc limit 1", [ids.marie, r.id]))[0].title).toBe("Annulé : Réunion d'équipe");
+  });
+});
