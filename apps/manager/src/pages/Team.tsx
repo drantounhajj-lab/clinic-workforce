@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { MonitoringPolicyButton } from "./MonitoringPolicy";
 import { friendly } from "../i18n";
 import { personName, useSession } from "../session";
 import { must, supabase } from "../supabase";
@@ -297,6 +298,7 @@ function Policies() {
         <button type="button" className="primary" onClick={() => setForm({ title: "", category: "policy", description: "", audience: noAudience(), file: null })}>
           {tt.newPolicy}
         </button>
+        <MonitoringPolicyButton onCreate={(file, f) => upload(null, file, f)} />
         <button type="button" onClick={exportLog} disabled={!docs.length}>
           {tt.exportLog}
         </button>

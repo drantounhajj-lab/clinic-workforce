@@ -279,15 +279,14 @@ export default function RequestsScreen() {
   async function submitTimeOff() {
     setResult(null);
     if (!leaveTypeId) return fail(t.error);
-    const sameDay = ymd(from) === ymd(to);
     if (ymd(to) < ymd(from)) return fail(t.requestErrors.invalid_dates);
     setBusy(true);
     const { data, error } = await supabase.rpc("request_leave", {
       p_leave_type_id: leaveTypeId,
       p_start: ymd(from),
       p_end: ymd(to),
-      p_start_time: partial && sameDay ? hm(fromTime) : null,
-      p_end_time: partial && sameDay ? hm(toTime) : null,
+      p_start_time: partial ? hm(fromTime) : null,
+      p_end_time: partial ? hm(toTime) : null,
       p_reason: note.trim() || null,
     });
     setBusy(false);
@@ -326,7 +325,9 @@ export default function RequestsScreen() {
   const statusTag = (s: string) => <Tag text={t.requestStatus[s]} tone={s === "approved" ? "ok" : s === "pending" ? "warn" : s === "refused" || s === "rejected" ? "error" : "ink"} />;
   const dayLabel = (d: string) => fmtDay(`${d}T12:00:00Z`, lang);
   const range = (r: { start_date: string; end_date: string | null; start_time: string | null; end_time: string | null }) =>
-    `${dayLabel(r.start_date)}${r.end_date && r.end_date !== r.start_date ? ` → ${dayLabel(r.end_date)}` : ""}${r.start_time ? ` · ${r.start_time.slice(0, 5)}–${r.end_time?.slice(0, 5)}` : ""}`;
+    r.start_time && r.end_date && r.end_date !== r.start_date
+      ? `${dayLabel(r.start_date)} ${r.start_time.slice(0, 5)} → ${dayLabel(r.end_date)} ${r.end_time?.slice(0, 5)}`
+      : `${dayLabel(r.start_date)}${r.end_date && r.end_date !== r.start_date ? ` → ${dayLabel(r.end_date)}` : ""}${r.start_time ? ` · ${r.start_time.slice(0, 5)}–${r.end_time?.slice(0, 5)}` : ""}`;
   const today = ymd(new Date());
   const leaveName = (r: MyTimeOff) => {
     const lt = leaveTypes.find((x) => x.id === r.leave_type_id);
@@ -335,7 +336,8 @@ export default function RequestsScreen() {
   const pendingPattern = rules.filter((r) => r.status === "pending");
   const weeklyUnavailable = rules.filter((r) => r.kind === "unavailable" && r.status !== "rejected" && (!r.effective_to || r.effective_to >= today));
 
-  const dateFields = (allowPartialRange: boolean) => (
+  // leave: over several days, the times are when it starts on the first day and ends on the last day
+  const dateFields = (allowPartialRange: boolean, leave = false) => (
     <>
       <DateTimeField label={t.fromDate} mode="date" value={from} lang={lang} onChange={(d) => { setFrom(d); if (ymd(d) > ymd(to)) setTo(d); }} />
       <DateTimeField label={t.toDate} mode="date" value={to} lang={lang} minimumDate={from} onChange={setTo} />
@@ -347,8 +349,8 @@ export default function RequestsScreen() {
       )}
       {partial && (allowPartialRange || ymd(from) === ymd(to)) && (
         <>
-          <DateTimeField label={t.fromTime} mode="time" value={fromTime} lang={lang} onChange={setFromTime} />
-          <DateTimeField label={t.toTime} mode="time" value={toTime} lang={lang} onChange={setToTime} />
+          <DateTimeField label={leave && ymd(from) !== ymd(to) ? t.startsAtFirstDay : t.fromTime} mode="time" value={fromTime} lang={lang} onChange={setFromTime} />
+          <DateTimeField label={leave && ymd(from) !== ymd(to) ? t.endsAtLastDay : t.toTime} mode="time" value={toTime} lang={lang} onChange={setToTime} />
         </>
       )}
     </>
@@ -588,7 +590,7 @@ export default function RequestsScreen() {
               ))}
             </View>
             <BalanceLine balances={balances} category={leaveTypes.find((x) => x.id === leaveTypeId)?.category} />
-            {dateFields(false)}
+            {dateFields(true, true)}
             <TextInput style={styles.input} value={note} onChangeText={setNote} placeholder={t.reasonOptional} maxLength={500} multiline accessibilityLabel={t.reasonOptional} />
             <Muted small>{t.reasonPrivateHint}</Muted>
             <Button variant="primary" title={t.sendRequest} busy={busy} onPress={submitTimeOff} />

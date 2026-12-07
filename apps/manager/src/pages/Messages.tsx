@@ -26,6 +26,7 @@ interface Message {
   body: string | null;
   deleted: boolean;
   at: string;
+  attachment?: { path: string; name: string; mime: string | null; size: number | null } | null;
 }
 interface Colleague {
   id: string;
@@ -46,6 +47,34 @@ function useFmt() {
     when: (iso: string) => (new Date(iso).toDateString() === today ? time.format(new Date(iso)) : short.format(new Date(iso))),
     full: (iso: string | null) => (iso ? `${short.format(new Date(iso))}, ${time.format(new Date(iso))}` : "—"),
   };
+}
+
+
+/** A photo or file sent in the chat, opened through a short-lived link. */
+function Attachment({ a }: { a: NonNullable<Message["attachment"]> }) {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    supabase.storage
+      .from("workforce")
+      .createSignedUrl(a.path, 3600)
+      .then(({ data }) => live && setUrl(data?.signedUrl ?? null));
+    return () => {
+      live = false;
+    };
+  }, [a.path]);
+  if (!url) return <span className="muted small">📎 {a.name}</span>;
+  if (a.mime?.startsWith("image/"))
+    return (
+      <a href={url} target="_blank" rel="noopener noreferrer">
+        <img className="chat-photo" src={url} alt={a.name} />
+      </a>
+    );
+  return (
+    <a href={url} target="_blank" rel="noopener noreferrer">
+      📎 {a.name}
+    </a>
+  );
 }
 
 export function Messages({ onChange }: { onChange?: () => void }) {
@@ -178,7 +207,7 @@ function lastAt(iso: string, lang: string) {
 }
 
 function Thread({ conv, onChanged, onClosed }: { conv: Conversation; onChanged: () => void; onClosed: () => void }) {
-  const { t, locationsWith } = useSession();
+  const { t, data, locationsWith } = useSession();
   const ct = useChatText();
   const fmt = useFmt();
   const [messages, setMessages] = useState<Message[]>([]);
@@ -205,11 +234,48 @@ function Thread({ conv, onChanged, onClosed }: { conv: Conversation; onChanged: 
       window.setTimeout(() => bottom.current?.scrollIntoView({ block: "end" }), 30);
     }
   }, [conv.id, onChanged]);
+  // New messages as they're sent (Realtime); a check every few seconds if the live link isn't up
   useEffect(() => {
     refresh();
-    const timer = window.setInterval(refresh, 4000);
-    return () => window.clearInterval(timer);
-  }, [refresh]);
+    let live = false;
+    const channel = supabase
+      .channel(`chat-${conv.id}`)
+      .on("postgres_changes", { event: "INSERT", schema: "public", table: "chat_messages", filter: `conversation_id=eq.${conv.id}` }, () => refresh())
+      .subscribe((status) => {
+        live = status === "SUBSCRIBED";
+      });
+    const timer = window.setInterval(() => !live && refresh(), 4000);
+    const slow = window.setInterval(refresh, 30000);
+    return () => {
+      window.clearInterval(timer);
+      window.clearInterval(slow);
+      supabase.removeChannel(channel);
+    };
+  }, [refresh, conv.id]);
+
+  async function attach(file: File) {
+    if (!data) return;
+    if (file.size > 25 * 1024 * 1024) return setError(ct.tooBig);
+    setBusy(true);
+    setError("");
+    try {
+      const path = `${data.me.account_id}/chat/${conv.id}/${Date.now()}-${file.name.replace(/[^\w.-]+/g, "_")}`;
+      const up = await supabase.storage.from("workforce").upload(path, file, { contentType: file.type || undefined });
+      if (up.error) throw up.error;
+      const { data: res, error: err } = await supabase.rpc("send_chat_message", {
+        p_conversation_id: conv.id,
+        p_body: text.trim(),
+        p_attachment: { path, name: file.name, mime: file.type || null, size: file.size },
+      });
+      if (err || !res?.ok) throw err ?? new Error(res?.reason);
+      setText("");
+      refresh();
+    } catch (e) {
+      setError(friendly(e, t));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function older() {
     const before = messages.at(-1)?.at;
@@ -298,7 +364,8 @@ function Thread({ conv, onChanged, onClosed }: { conv: Conversation; onChanged: 
               <div className={`msg ${m.mine ? "mine" : ""}`}>
                 <div className="bubble">
                   {showSender && <span className="sender">{m.sender}</span>}
-                  <span className={m.deleted ? "deleted" : ""}>{m.deleted ? ct.deleted : m.body}</span>
+                  {!m.deleted && m.attachment && <Attachment a={m.attachment} />}
+                  {(m.deleted || m.body) && <span className={m.deleted ? "deleted" : ""}>{m.deleted ? ct.deleted : m.body}</span>}
                   <span className="msg-time">
                     {fmt.time(m.at)}
                     {m.mine && !m.deleted && (
@@ -345,6 +412,19 @@ function Thread({ conv, onChanged, onClosed }: { conv: Conversation; onChanged: 
             }
           }}
         />
+        <label className="attach-btn" title={ct.attach}>
+          📎
+          <input
+            type="file"
+            aria-label={ct.attach}
+            className="visually-hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = "";
+              if (f) attach(f);
+            }}
+          />
+        </label>
         <button type="submit" className="primary" disabled={busy || !text.trim()}>
           {ct.send}
         </button>

@@ -63,7 +63,7 @@ export interface TimeOffInput {
   personId: string;
   startDate: string; // "YYYY-MM-DD"
   endDate: string; // inclusive
-  /** Both set: part of a single day. */
+  /** Both set: from `start` on the first day to `end` on the last day (the days between are whole). */
   start?: string | null;
   end?: string | null;
   type: string;
@@ -652,8 +652,9 @@ export function travelMinutes(a: LocationInput, b: LocationInput): number {
 function overlapsTimeOff(s: ShiftInput, t: TimeOffInput, timezone: string): boolean {
   for (const [date, startMin, endMin] of splitByLocalDay(s, timezone)) {
     if (date < t.startDate || date > t.endDate) continue;
-    if (!t.start || !t.end) return true;
-    if (startMin < parseTime(t.end) && endMin > parseTime(t.start)) return true;
+    const from = t.start && t.end && date === t.startDate ? parseTime(t.start) : 0;
+    const to = t.start && t.end && date === t.endDate ? parseTime(t.end) : 24 * 60;
+    if (startMin < to && endMin > from) return true;
   }
   return false;
 }

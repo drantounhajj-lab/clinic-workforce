@@ -1,10 +1,13 @@
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
+import * as ImagePicker from "expo-image-picker";
 import {
   Alert,
   AppState,
   FlatList,
+  Image,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   Pressable,
   RefreshControl,
@@ -43,6 +46,7 @@ interface Message {
   body: string | null;
   deleted: boolean;
   at: string;
+  attachment?: { path: string; name: string; mime: string | null; size: number | null } | null;
 }
 interface Announcement {
   id: string;
@@ -62,10 +66,39 @@ interface Colleague {
 
 const sameDay = (a: string, b: string) => new Date(a).toDateString() === new Date(b).toDateString();
 
+/** A photo or file sent in the chat: opened through a short-lived link. */
+function Attachment({ a, mine }: { a: NonNullable<Message["attachment"]>; mine: boolean }) {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    supabase.storage
+      .from("workforce")
+      .createSignedUrl(a.path, 3600)
+      .then(({ data }) => {
+        if (live) setUrl(data?.signedUrl ?? null);
+      });
+    return () => {
+      live = false;
+    };
+  }, [a.path]);
+  if (a.mime?.startsWith("image/")) {
+    return (
+      <Pressable accessibilityRole="imagebutton" accessibilityLabel={a.name} onPress={() => url && Linking.openURL(url)}>
+        {url ? <Image source={{ uri: url }} style={styles.photo} resizeMode="cover" /> : <View style={[styles.photo, { backgroundColor: colors.line }]} />}
+      </Pressable>
+    );
+  }
+  return (
+    <Pressable accessibilityRole="link" onPress={() => url && Linking.openURL(url)}>
+      <Text style={[styles.body, mine && styles.mineText, { textDecorationLine: "underline" }]}>📎 {a.name}</Text>
+    </Pressable>
+  );
+}
+
 // ---------------------------------------------------------------- one conversation
 
 function Thread({ conv, onBack }: { conv: Conversation; onBack: () => void }) {
-  const { t, lang } = useSession();
+  const { t, lang, me } = useSession();
   const [messages, setMessages] = useState<Message[]>([]);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
@@ -91,22 +124,60 @@ function Thread({ conv, onBack }: { conv: Conversation; onBack: () => void }) {
     }
   }, [conv.id]);
 
-  // New messages every few seconds while the conversation is open (push covers the rest)
+  // New messages as they're sent (Realtime), and a check every few seconds in case the live link drops
   useEffect(() => {
     refresh();
-    let timer = setInterval(refresh, 4000);
+    let live = false;
+    const channel = supabase
+      .channel(`chat-${conv.id}`)
+      .on("postgres_changes", { event: "INSERT", schema: "public", table: "chat_messages", filter: `conversation_id=eq.${conv.id}` }, () => refresh())
+      .subscribe((status) => {
+        live = status === "SUBSCRIBED";
+      });
+    let timer = setInterval(() => !live && refresh(), 4000);
+    const slow = setInterval(refresh, 30000);
     const sub = AppState.addEventListener("change", (s) => {
       clearInterval(timer);
       if (s === "active") {
         refresh();
-        timer = setInterval(refresh, 4000);
+        timer = setInterval(() => !live && refresh(), 4000);
       }
     });
     return () => {
       clearInterval(timer);
+      clearInterval(slow);
       sub.remove();
+      supabase.removeChannel(channel);
     };
-  }, [refresh]);
+  }, [refresh, conv.id]);
+
+  async function attach() {
+    if (!me) return;
+    const pick = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 0.7 });
+    if (pick.canceled || !pick.assets?.[0]) return;
+    const asset = pick.assets[0];
+    setSending(true);
+    setError("");
+    try {
+      const body = await (await fetch(asset.uri)).arrayBuffer();
+      const name = asset.fileName ?? "photo.jpg";
+      const path = `${me.account_id}/chat/${conv.id}/${Date.now()}-${name.replace(/[^\w.-]+/g, "_")}`;
+      const up = await supabase.storage.from("workforce").upload(path, body, { contentType: asset.mimeType ?? "image/jpeg" });
+      if (up.error) throw up.error;
+      const { data, error: err } = await supabase.rpc("send_chat_message", {
+        p_conversation_id: conv.id,
+        p_body: text.trim(),
+        p_attachment: { path, name, mime: asset.mimeType ?? "image/jpeg", size: body.byteLength },
+      });
+      if (err || !data?.ok) throw err ?? new Error(data?.reason);
+      setText("");
+      refresh();
+    } catch (e) {
+      setError((e as Error).message || t.error);
+    } finally {
+      setSending(false);
+    }
+  }
 
   async function loadOlder() {
     const before = messages.at(-1)?.at;
@@ -210,7 +281,10 @@ function Thread({ conv, onBack }: { conv: Conversation; onBack: () => void }) {
                 <Pressable onLongPress={() => remove(m)} style={[styles.bubbleRow, m.mine ? styles.right : styles.left]}>
                   <View style={[styles.bubble, m.mine ? styles.mine : styles.theirs]}>
                     {showSender && <Text style={styles.sender}>{m.sender}</Text>}
-                    <Text style={[styles.body, m.mine && styles.mineText, m.deleted && styles.deleted]}>{m.deleted ? t.messageDeleted : m.body}</Text>
+                    {!m.deleted && m.attachment ? <Attachment a={m.attachment} mine={m.mine} /> : null}
+                    {m.deleted || m.body ? (
+                      <Text style={[styles.body, m.mine && styles.mineText, m.deleted && styles.deleted]}>{m.deleted ? t.messageDeleted : m.body}</Text>
+                    ) : null}
                     <Text style={[styles.time, m.mine && styles.mineTime]}>{fmtTime(m.at)}</Text>
                   </View>
                 </Pressable>
@@ -220,6 +294,9 @@ function Thread({ conv, onBack }: { conv: Conversation; onBack: () => void }) {
         />
         {error ? <Text style={styles.errorText}>{error}</Text> : null}
         <View style={styles.composer}>
+          <Pressable onPress={attach} accessibilityRole="button" accessibilityLabel={t.attachPhoto} hitSlop={8} style={styles.attach}>
+            <Text style={styles.attachText}>📎</Text>
+          </Pressable>
           <TextInput
             style={styles.input}
             value={text}
@@ -541,6 +618,9 @@ const styles = StyleSheet.create({
   deleted: { fontStyle: "italic", opacity: 0.7 },
   time: { fontSize: 11, color: colors.muted, alignSelf: "flex-end" },
   mineTime: { color: "#D5ECEF" },
+  photo: { width: 200, height: 200, borderRadius: 10, marginVertical: 2 },
+  attach: { justifyContent: "center", paddingHorizontal: 4, minHeight: 44 },
+  attachText: { fontSize: 22 },
   composer: {
     flexDirection: "row",
     gap: space.sm,

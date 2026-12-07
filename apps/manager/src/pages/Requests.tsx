@@ -141,7 +141,9 @@ export function Requests({ onChange }: { onChange?: () => void }) {
   const say = (id: string, ok: boolean, text: string) => setMsg((m) => ({ ...m, [id]: { ok, text } }));
   const day = (d: string) => formatDate(d, lang, { weekday: "short", day: "numeric", month: "short" });
   const range = (r: { start_date: string; end_date: string; start_time: string | null; end_time: string | null }) =>
-    `${day(r.start_date)}${r.end_date !== r.start_date ? ` → ${day(r.end_date)}` : ""}${r.start_time ? ` · ${r.start_time.slice(0, 5)}–${r.end_time?.slice(0, 5)}` : ""}`;
+    r.start_time && r.end_date !== r.start_date
+      ? `${day(r.start_date)} ${r.start_time.slice(0, 5)} → ${day(r.end_date)} ${r.end_time?.slice(0, 5)}`
+      : `${day(r.start_date)}${r.end_date !== r.start_date ? ` → ${day(r.end_date)}` : ""}${r.start_time ? ` · ${r.start_time.slice(0, 5)}–${r.end_time?.slice(0, 5)}` : ""}`;
   const leaveName = (r: TimeOffRequest) => {
     const lt = leaveTypes.find((x) => x.id === r.leave_type_id);
     return lt ? (lang === "fr" ? lt.name_fr : lt.name_en) : t.timeOffTypes[r.type];
@@ -160,13 +162,20 @@ export function Requests({ onChange }: { onChange?: () => void }) {
     return n;
   };
 
-  // Unpaid: 0. Part of a day: its hours. Full days: 8 h per weekday.
+  // Unpaid: 0. Part of a day: its hours. Full days: 8 h per weekday. Several days with times: the first
+  // day from its start to 17:00, the last from 9:00 to its end, 8 h for each weekday between.
   const suggestedHours = (r: TimeOffRequest) => {
     if (r.type === "unpaid") return 0;
     if (r.start_time && r.end_time) {
       const [sh, sm] = r.start_time.split(":").map(Number);
       const [eh, em] = r.end_time.split(":").map(Number);
-      return Math.max(0, Math.round(((eh * 60 + em - sh * 60 - sm) / 60) * 100) / 100);
+      const round = (h: number) => Math.max(0, Math.round(h * 100) / 100);
+      if (r.start_date === r.end_date) return round((eh * 60 + em - sh * 60 - sm) / 60);
+      const weekday = (d: string) => [1, 2, 3, 4, 5].includes(new Date(`${d}T12:00:00Z`).getUTCDay());
+      const between = businessDays(r) - (weekday(r.start_date) ? 1 : 0) - (weekday(r.end_date) ? 1 : 0);
+      const first = weekday(r.start_date) ? Math.min(8, Math.max(0, (17 * 60 - sh * 60 - sm) / 60)) : 0;
+      const last = weekday(r.end_date) ? Math.min(8, Math.max(0, (eh * 60 + em - 9 * 60) / 60)) : 0;
+      return round(first + Math.max(0, between) * 8 + last);
     }
     return businessDays(r) * 8;
   };

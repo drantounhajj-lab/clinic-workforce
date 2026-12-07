@@ -106,7 +106,7 @@ export interface Employment {
   max_weekly_minutes: number | null;
   job_role_id: string | null;
   payroll_number: string | null;
-  employment_locations: { location_id: string }[];
+  employment_locations: { location_id: string; preferred?: boolean }[];
 }
 
 export interface ScheduleWeek {

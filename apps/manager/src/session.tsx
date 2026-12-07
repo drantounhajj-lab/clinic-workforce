@@ -102,7 +102,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       supabase.from("locations").select("*").order("name"),
       supabase.from("persons").select("*").order("last_name"),
       supabase.from("role_assignments").select("*"),
-      supabase.from("employments").select("*, employment_locations(location_id)"),
+      supabase.from("employments").select("*, employment_locations(location_id, preferred)"),
       supabase.from("job_roles").select("*").order("name_fr"),
       supabase.from("custom_roles").select("*").order("name"),
       supabase.from("custom_role_assignments").select("*"),

@@ -2471,3 +2471,61 @@ describe("Dec 8: shift feedback, office requests, events", () => {
     expect((await db.admin<{ title: string }>("select title from app.notifications where person_id = $1 and data->>'event_id' = $2 order by created_at desc limit 1", [ids.marie, r.id]))[0].title).toBe("Annulé : Réunion d'équipe");
   });
 });
+
+describe("Dec 8: chat attachments, push receipts, multi-day partial leave, Ontario monitoring policy", () => {
+  it("a file in a chat: only members can attach or open it; the message may have no text", async () => {
+    const conv = await db.rpc<{ ok: boolean; id: string }>(marie, "start_direct_chat", [ids.julie]);
+    expect(conv.ok).toBe(true);
+    const account = (await db.admin<{ a: string }>("select account_id::text a from public.persons where id = $1", [ids.marie]))[0].a;
+    const path = `${account}/chat/${conv.id}/abc-photo.jpg`;
+    expect(await db.as(marie, "select app.can_write_file($1) ok", [path])).toEqual([{ ok: true }]);
+    expect(await db.as(luc, "select app.can_write_file($1) ok", [path])).toEqual([{ ok: false }]);
+    expect(await db.as(julie, "select app.can_read_file($1) ok", [path])).toEqual([{ ok: true }]);
+    expect(await db.as(luc, "select app.can_read_file($1) ok", [path])).toEqual([{ ok: false }]);
+    const att = JSON.stringify({ path, name: "photo.jpg", mime: "image/jpeg", size: 12345 });
+    expect(await db.rpc(marie, "send_chat_message", [conv.id, "", att])).toMatchObject({ ok: true });
+    expect(await db.rpc(marie, "send_chat_message", [conv.id, "", null])).toMatchObject({ ok: false, reason: "empty" });
+    expect(await db.rpc(marie, "send_chat_message", [conv.id, "x", JSON.stringify({ path: `${account}/chat/00000000-0000-0000-0000-000000000000/x.jpg`, name: "x" })])).toMatchObject({ ok: false, reason: "bad_attachment" });
+    const page = await db.rpc<{ messages: { attachment: Record<string, unknown> | null }[] }>(julie, "chat_messages_page", [conv.id, null, 10]);
+    expect(page.messages[0].attachment).toMatchObject({ name: "photo.jpg", mime: "image/jpeg", size: 12345 });
+    expect((await db.admin<{ body: string }>("select body from app.notifications where person_id = $1 and data->>'conversation_id' = $2 order by created_at desc limit 1", [ids.julie, conv.id]))[0].body).toBe("📎 photo.jpg");
+  });
+
+  it("push: a phone Expo says is gone is removed; receipts are counted", async () => {
+    await db.admin("insert into app.push_tokens (token, person_id, user_id, platform) values ('ExponentPushToken[gone]', $1, $2, 'ios'), ('ExponentPushToken[fine]', $1, $2, 'ios') on conflict do nothing", [ids.marie, marie.id]);
+    await db.admin(`select app.apply_push_tickets(array['ExponentPushToken[fine]', 'ExponentPushToken[gone]'],
+      '{"data": [{"status": "ok", "id": "t-1"}, {"status": "error", "message": "x", "details": {"error": "DeviceNotRegistered"}}]}'::jsonb)`);
+    expect(await db.admin("select token from app.push_tokens where person_id = $1 order by token", [ids.marie])).toEqual([{ token: "ExponentPushToken[fine]" }]);
+    expect(await db.admin("select app.apply_push_receipts('{\"data\": {\"t-1\": {\"status\": \"ok\"}}}'::jsonb) n")).toEqual([{ n: 1 }]);
+    expect(await db.admin("select receipt_status from app.push_tickets where ticket_id = 't-1'")).toEqual([{ receipt_status: "ok" }]);
+    expect(await db.admin("select delivered, tokens_removed from app.push_stats where day = current_date")).toEqual([{ delivered: 1, tokens_removed: 1 }]);
+    expect(await db.admin("select app.check_push_receipts() n")).toEqual([{ n: 0 }]); // no pg_net here: nothing to read
+  });
+
+  it("time off over several days can start and end at given times; overlaps are checked on the real hours", async () => {
+    const [lt] = await db.admin<{ id: string }>("select id from public.leave_types where account_id = (select account_id from public.persons where id = $1) and category = 'personal'", [ids.luc]);
+    const r = await db.rpc<{ ok: boolean; id: string }>(luc, "request_leave", [lt.id, "2027-05-03", "2027-05-05", "13:00", "12:00", null]);
+    expect(r.ok).toBe(true);
+    // Wednesday afternoon is free; Wednesday morning overlaps
+    expect(await db.rpc(luc, "request_leave", [lt.id, "2027-05-05", "2027-05-05", "12:00", "17:00", null])).toMatchObject({ ok: true });
+    expect(await db.rpc(luc, "request_leave", [lt.id, "2027-05-05", "2027-05-05", "09:00", "11:00", null])).toMatchObject({ ok: false, reason: "overlaps" });
+    expect(await db.rpc(luc, "request_leave", [lt.id, "2027-05-07", "2027-05-07", "13:00", "12:00", null])).toMatchObject({ ok: false, reason: "invalid_times" });
+    const range = await db.admin<{ a: string; b: string }>("select to_char(lower(app.leave_range(t, 'America/Toronto')) at time zone 'UTC', 'YYYY-MM-DD HH24:MI') a, to_char(upper(app.leave_range(t, 'America/Toronto')) at time zone 'UTC', 'YYYY-MM-DD HH24:MI') b from public.time_off_requests t where id = $1", [r.id]);
+    expect(range[0]).toEqual({ a: "2027-05-03 17:00", b: "2027-05-05 16:00" });
+  });
+
+  it("Ontario: 25 or more employees there on January 1 and no monitoring policy: owners told once, until March 1", async () => {
+    const people = Array.from({ length: 25 }, (_, i) => `('Emp${i}', 'Ontario', 'emp${i}.on@example.com')`).join(", ");
+    const rows = await db.as<{ id: string }>(tony, `insert into public.persons (first_name, last_name, email) values ${people} returning id`);
+    for (const x of rows) {
+      const [e] = await db.as<{ id: string }>(tony, "insert into public.employments (person_id, company_id, start_date) values ($1, $2, '2026-06-01') returning id", [x.id, ids.coOn]);
+      await db.as(tony, "insert into public.employment_locations (employment_id, location_id) values ($1, $2)", [e.id, ids.ott]);
+    }
+    expect(await db.admin("select app.monitoring_policy_check('2027-03-05') n")).toEqual([{ n: 0 }]);
+    expect(await db.admin("select app.monitoring_policy_check('2027-01-02') n")).toEqual([{ n: 1 }]);
+    expect(await db.admin("select app.monitoring_policy_check('2027-01-03') n")).toEqual([{ n: 0 }]);
+    const owner = (await db.admin<{ id: string }>("select id from public.persons where user_id = $1", [tony.id]))[0].id;
+    expect(await db.admin("select 1 from app.notifications where person_id = $1 and title = 'Politique de surveillance électronique requise'", [owner])).toHaveLength(1);
+    await db.admin("delete from public.persons where email like 'emp%.on@example.com'");
+  });
+});

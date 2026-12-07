@@ -44,6 +44,8 @@ interface Candidate {
   /** Scheduled minutes that week (same employer, or all when hours are combined) if they take it. */
   weekMinutes: number;
   overtimeMinutes: number;
+  /** Where they come from: another shift that day, or their usual clinic (distance and driving time). */
+  travel: string | null;
 }
 
 /** An open offer on a shift: who was invited and who declined. */
@@ -278,6 +280,28 @@ export function Schedule() {
 
   const result = useMemo(() => (baseInput ? validateSchedule(baseInput) : null), [baseInput]);
 
+  /** Distance and driving time to this clinic: from their other shift that day, or from their usual clinic. */
+  const travelFor = (e: Employment, target: { startsAt: Date; endsAt: Date; locationId: string }): string | null => {
+    if (!data) return null;
+    const here = data.locations.find((l) => l.id === target.locationId);
+    if (!here?.latitude || !here.longitude) return null;
+    const personOf = (empId: string | null) => data.employments.find((x) => x.id === empId)?.person_id ?? busy.employments.find((x) => x.id === empId)?.person_id;
+    const day = target.startsAt.toLocaleDateString("en-CA", { timeZone: here.timezone });
+    const sameDay = allShifts
+      .filter((s) => s.location_id !== here.id && personOf(s.employment_id) === e.person_id && new Date(s.starts_at).toLocaleDateString("en-CA", { timeZone: here.timezone }) === day)
+      .sort((a, b) => Math.abs(Date.parse(a.ends_at) - target.startsAt.getTime()) - Math.abs(Date.parse(b.ends_at) - target.startsAt.getTime()))[0];
+    const fromId = sameDay?.location_id ?? (e.employment_locations.find((x) => x.preferred)?.location_id || null);
+    const from = data.locations.find((l) => l.id === fromId);
+    if (!from || from.id === here.id || from.latitude == null || from.longitude == null) return null;
+    const rad = (d: number) => (d * Math.PI) / 180;
+    const a = Math.sin(rad(here.latitude - from.latitude) / 2) ** 2 + Math.cos(rad(from.latitude)) * Math.cos(rad(here.latitude)) * Math.sin(rad(here.longitude - from.longitude) / 2) ** 2;
+    const km = 6371 * 2 * Math.asin(Math.sqrt(a));
+    // Road distance is about 1.3 × straight line; about 50 km/h in town, plus parking
+    const minutes = Math.round((km * 1.3 * 60) / 50 + 5);
+    const time = sameDay ? new Intl.DateTimeFormat("en-CA", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: here.timezone }).format(new Date(sameDay.ends_at)) : null;
+    return sameDay ? t.travelSameDay(from.name, time!, Math.round(km * 1.3), minutes) : t.travelUsual(from.name, Math.round(km * 1.3), minutes);
+  };
+
   /** Everyone at this clinic who could take the shift, checked against the rules as if they had it. */
   const candidatesFor = (shiftId: string): Candidate[] => {
     if (!baseInput || !data) return [];
@@ -299,6 +323,7 @@ export function Schedule() {
         const text = (i: Issue) => describe(i, allShifts, data.persons, data.employments, data.locations, data.jobRoles, t, lang, e.id);
         return {
           employmentId: e.id,
+          travel: travelFor(e, target),
           name: personName(data.persons.find((p) => p.id === e.person_id)),
           claimed: claims.some((c) => c.shift_id === shiftId && c.employment_id === e.id),
           blocking: mine.filter((i) => i.severity === "error").map(text),
@@ -953,6 +978,7 @@ function ShiftDialog({
                       {c.overtimeMinutes > 0 ? ` · ${t.overtimeBy(hours(c.overtimeMinutes, lang))}` : ""}
                     </span>
                   )}
+                  {c.travel && <span className="small muted block">🚗 {c.travel}</span>}
                   {c.blocking.length === 0 && c.warnings.length === 0 && <span className="ok-text small">{t.available}</span>}
                   {[...c.blocking, ...c.warnings].map((m, i) => (
                     <span key={i} className="small muted block">

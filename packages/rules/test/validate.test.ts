@@ -252,6 +252,13 @@ describe("validateSchedule: travel, time off, coverage, expiring credentials", (
     const appointment = { personId: "marie", startDate: addDays(WEEK, 1), endDate: addDays(WEEK, 1), start: "16:00", end: "17:00", type: "personal" };
     expect(codes(run([shift("marie-qc", "gatineau", 1, "09:00", "15:00")], { timeOff: [appointment] }))).not.toContain("time_off");
     expect(codes(run([shift("marie-qc", "gatineau", 1, "09:00", "16:30")], { timeOff: [appointment] }))).toContain("time_off");
+    // Over several days with times: Monday from 13:00 to Wednesday 12:00
+    const trip = { personId: "marie", startDate: addDays(WEEK, 0), endDate: addDays(WEEK, 2), start: "13:00", end: "12:00", type: "personal" };
+    expect(codes(run([shift("marie-qc", "gatineau", 0, "08:00", "12:00")], { timeOff: [trip] }))).not.toContain("time_off");
+    expect(codes(run([shift("marie-qc", "gatineau", 0, "08:00", "14:00")], { timeOff: [trip] }))).toContain("time_off");
+    expect(codes(run([shift("marie-qc", "gatineau", 1, "08:00", "10:00")], { timeOff: [trip] }))).toContain("time_off");
+    expect(codes(run([shift("marie-qc", "gatineau", 2, "13:00", "17:00")], { timeOff: [trip] }))).not.toContain("time_off");
+    expect(codes(run([shift("marie-qc", "gatineau", 2, "11:00", "17:00")], { timeOff: [trip] }))).toContain("time_off");
   });
 
   it("reports when a clinic lacks a position during the required hours", () => {

@@ -299,3 +299,8 @@ fieldset.checks { border: 1px solid var(--line); border-radius: 10px; padding: 8
 .log-entry { border-top: 1px solid #e3e8ec; padding: 10px 0; }
 .log-entry p { margin: 6px 0; white-space: pre-wrap; }
 .log-entry.resolved { opacity: 0.75; }
+
+/* Chat attachments */
+.chat-photo { display: block; max-width: 240px; max-height: 240px; border-radius: 10px; margin: 2px 0 4px; }
+.attach-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 40px; min-height: 40px; font-size: 20px; cursor: pointer; border-radius: 8px; }
+.attach-btn:hover { background: #eef2f5; }
