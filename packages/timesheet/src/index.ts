@@ -320,3 +320,4 @@ export function buildTimesheets(input: TimesheetInput): TimesheetRow[] {
 export const toHours = (minutes: number) => Math.round((minutes / 60) * 100) / 100;
 
 export * from "./payroll";
+export * from "./activity";

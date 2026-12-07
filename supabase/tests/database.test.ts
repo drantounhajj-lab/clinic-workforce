@@ -2268,3 +2268,57 @@ describe("Dec 8: payroll — holidays, balances, locked periods", () => {
     await db.admin("delete from public.punches where person_id = $1 and occurred_at = $2", [ids.marie, inPeriod]);
   });
 });
+
+describe("Dec 8: clinic performance from the patient schedule", () => {
+  it("imports appointments per day and practitioner; labour cost, fill rate and no-shows per clinic; reports permission only", async () => {
+    const day = "2026-11-02";
+    await db.admin("update public.employments set hourly_rate_cents = 2500 where id = $1", [ids.empMarie]);
+    await db.admin("insert into public.schedule_weeks (account_id, location_id, week_start, status, published_at) select account_id, id, $2, 'published', now() from public.locations where id = $1 on conflict (location_id, week_start) do update set status = 'published'", [ids.gat, day]);
+    await db.admin("insert into public.shifts (account_id, location_id, week_start, employment_id, starts_at, ends_at, unpaid_break_minutes) select account_id, id, $2, $3, $4, $5, 30 from public.locations where id = $1",
+      [ids.gat, day, ids.empMarie, `${day} 08:00-05`, `${day} 16:30-05`]);
+    for (const [kind, time] of [["in", "08:00"], ["break_start", "12:00"], ["break_end", "12:30"], ["out", "16:30"]]) {
+      await db.admin("insert into public.punches (account_id, person_id, employment_id, location_id, kind, method, occurred_at) select account_id, $1, $2, $3, $4, 'manual', $5 from public.persons where id = $1",
+        [ids.marie, ids.empMarie, ids.gat, kind, `${day} ${time}-05`]);
+    }
+    const rows = [
+      { date: day, provider: "Marie Tremblay", person_id: ids.marie, appointments: 10, booked_minutes: 300, no_shows: 1, cancellations: 0, revenue_cents: 85000 },
+      { date: day, provider: "Dr Visiteur", appointments: 4, booked_minutes: 120, no_shows: 0, cancellations: 1, revenue_cents: 30000 },
+    ];
+    expect(await db.rpc(marie, "import_clinic_activity", [ids.gat, JSON.stringify(rows)])).toMatchObject({ ok: false, reason: "not_allowed" });
+    expect(await db.rpc(julie, "import_clinic_activity", [ids.gat, JSON.stringify(rows)])).toMatchObject({ ok: true, rows: 2, days: 1 });
+    // Importing the same days again replaces them; the name is remembered
+    rows[0] = { ...rows[0], person_id: undefined as unknown as string, booked_minutes: 360 };
+    expect(await db.rpc(julie, "import_clinic_activity", [ids.gat, JSON.stringify(rows)])).toMatchObject({ ok: true });
+    expect(await db.admin("select person_id, booked_minutes from public.clinic_activity where provider_name = 'Marie Tremblay'")).toEqual([{ person_id: ids.marie, booked_minutes: 360 }]);
+
+    const perf = await db.rpc<{ ok: boolean; days: Record<string, number | string>[]; providers: Record<string, unknown>[] }>(julie, "clinic_performance", [[ids.gat, ids.ott], day, day]);
+    expect(perf.ok).toBe(true);
+    const d = perf.days.find((x) => x.date === day && x.location_id === ids.gat)!;
+    // 8 h worked × 25 $ = 200 $; Marie scheduled 8 h; 360 min of her own appointments + 120 for the visitor
+    expect(d).toMatchObject({ revenue_cents: 115000, appointments: 14, booked_minutes: 480, no_shows: 1, cancellations: 1, provider_scheduled_minutes: 480, worked_minutes: 480, labour_cost_cents: 20000 });
+    expect(perf.providers.find((p) => p.person_id === ids.marie)).toMatchObject({ name: "Marie Tremblay", booked_minutes: 360, scheduled_minutes: 480, revenue_cents: 85000 });
+    expect(perf.providers.find((p) => p.name === "Dr Visiteur")).toMatchObject({ person_id: null });
+    // Julie doesn't manage Ottawa: nothing from there; staff see nothing
+    expect(perf.days.every((x) => x.location_id === ids.gat)).toBe(true);
+    expect(await db.rpc(marie, "clinic_performance", [[ids.gat], day, day])).toMatchObject({ ok: true, days: [], providers: [] });
+    expect(await db.as(marie, "select 1 from public.clinic_activity")).toHaveLength(0);
+    // A custom role with "reports" sees it
+    const [role] = await db.as<{ id: string }>(tony, "insert into public.custom_roles (company_id, name, permissions) values ($1, 'Rendement', '{reports}') returning id", [ids.coQc]);
+    await db.as(tony, "insert into public.custom_role_assignments (custom_role_id, person_id, location_id) values ($1, $2, $3)", [role.id, ids.marie, ids.gat]);
+    expect((await db.rpc<{ days: unknown[] }>(marie, "clinic_performance", [[ids.gat], day, day])).days).toHaveLength(1);
+    await db.as(tony, "delete from public.custom_roles where id = $1", [role.id]);
+
+    // Monday: last week's summary to the owner and the clinic's managers; 90 % booked earns a badge
+    expect(await db.admin("select app.weekly_performance('2026-11-10') n")).toEqual([{ n: 0 }]); // not a Monday
+    expect(await db.admin("select app.weekly_performance('2026-11-09') n")).toEqual([{ n: 1 }]);
+    const summary = await db.admin<{ body: string }>("select body from app.notifications where person_id = $1 and title = 'Semaine du 02/11 : Gatineau'", [ids.julie]);
+    expect(summary).toHaveLength(1);
+    expect(summary[0].body).toContain("horaires remplis 100 %");
+    expect(summary[0].body).toContain("main-d'œuvre 17 %");
+    expect(await db.admin("select 1 from public.person_badges where person_id = $1 and badge_code = 'book_full_week'", [ids.marie])).toHaveLength(0); // 75 %
+    await db.admin("update public.clinic_activity set booked_minutes = 450 where person_id = $1", [ids.marie]);
+    await db.admin("select app.weekly_performance('2026-11-09')");
+    expect(await db.admin("select 1 from public.person_badges where person_id = $1 and badge_code = 'book_full_week'", [ids.marie])).toHaveLength(1);
+    expect(await db.admin("select 1 from app.notifications where person_id = $1 and title = 'Semaine du 02/11 : Gatineau'", [ids.julie])).toHaveLength(1); // once
+  });
+});

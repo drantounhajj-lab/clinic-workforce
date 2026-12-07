@@ -1,6 +1,6 @@
 import { zonedToUtc } from "@clinic-workforce/rules";
 import { describe, expect, it } from "vitest";
-import { buildPayroll, buildTimesheets, type Holiday, payPeriodFor, type PayrollRow, payrollCsv, recentPayPeriods, type TimesheetInput, type TsPunch, type TsShift, toHours } from "../src";
+import { aggregateAppointments, buildPayroll, buildTimesheets, guessActivityColumns, type Holiday, payPeriodFor, type PayrollRow, parseMinutes, parseMoney, payrollCsv, recentPayPeriods, type TimesheetInput, type TsPunch, type TsShift, toHours } from "../src";
 
 const TZ = "America/Toronto";
 const at = (date: string, time: string) => zonedToUtc(date, time, TZ);
@@ -195,5 +195,30 @@ describe("payroll: holiday pay, codes, file", () => {
     );
     const cols = payrollCsv(people, {}, { layout: "columns", delimiter: ";", decimal: ",", header: false });
     expect(cols).toBe("0042;Tremblay, Marie;75,50;1,50;8,00;0,00;8,00;0,00;0,00;0,00\r\n");
+  });
+});
+
+describe("appointments from the patient schedule", () => {
+  it("reads French and English exports: columns, dates, times, durations, amounts, no-shows and cancellations", () => {
+    const header = ["Date du rendez-vous", "Heure début", "Heure fin", "Praticien", "Statut", "Montant ($)"];
+    const col = guessActivityColumns(header);
+    expect(col).toMatchObject({ date: 0, start: 1, end: 2, provider: 3, status: 4, amount: 5, duration: -1 });
+    const table = [
+      ["02/11/2026", "09:00", "09:45", "Marie  Tremblay", "Complété", "1 085,50 $"],
+      ["2026-11-02 10:00", "10h00", "10h30", "marie tremblay", "Absent", "25,00"],
+      ["2026-11-02", "11:00", "11:30", "Marie Tremblay", "Annulé", "85"],
+      ["2026-11-03", "1:00 PM", "2:00 PM", "Dr Visiteur", "", "$1,200.00"],
+      ["", "", "", "", "", ""],
+      ["pas une date", "", "", "", "", ""],
+    ];
+    const { rows, skipped } = aggregateAppointments(table, col);
+    expect(rows).toEqual([
+      { date: "2026-11-02", provider: "Marie Tremblay", appointments: 2, booked_minutes: 75, no_shows: 1, cancellations: 1, revenue_cents: 111050 },
+      { date: "2026-11-03", provider: "Dr Visiteur", appointments: 1, booked_minutes: 60, no_shows: 0, cancellations: 0, revenue_cents: 120000 },
+    ]);
+    expect(skipped).toEqual([5]);
+    expect(guessActivityColumns(["Date", "Provider", "Duration", "Fee", "Date of birth"])).toMatchObject({ date: 0, provider: 1, duration: 2, amount: 3 });
+    expect(parseMoney("(12.50)")).toBe(-1250);
+    expect(parseMinutes("1h30")).toBe(90);
   });
 });

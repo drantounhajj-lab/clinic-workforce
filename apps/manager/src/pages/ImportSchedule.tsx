@@ -18,7 +18,7 @@ interface Row {
   problems: string[];
 }
 
-const norm = (v: unknown) =>
+export const norm = (v: unknown) =>
   String(v ?? "")
     .normalize("NFD")
     .replace(/[̀-ͯ]/g, "")
@@ -41,12 +41,12 @@ function columns(header: unknown[]) {
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
-async function exceljs() {
+export async function exceljs() {
   const mod = (await import("exceljs")) as unknown as { default?: typeof import("exceljs") } & typeof import("exceljs");
   return mod.default ?? mod;
 }
 
-function parseDate(v: unknown): string | null {
+export function parseDate(v: unknown): string | null {
   if (v instanceof Date && !Number.isNaN(v.getTime())) return `${v.getUTCFullYear()}-${pad(v.getUTCMonth() + 1)}-${pad(v.getUTCDate())}`;
   if (typeof v === "number" && v > 20000 && v < 80000) {
     // Excel serial date
@@ -61,7 +61,7 @@ function parseDate(v: unknown): string | null {
   return null;
 }
 
-function parseTime(v: unknown): string | null {
+export function parseTime(v: unknown): string | null {
   if (v instanceof Date && !Number.isNaN(v.getTime())) return `${pad(v.getUTCHours())}:${pad(v.getUTCMinutes())}`;
   if (typeof v === "number" && v >= 0 && v < 1) {
     const mins = Math.round(v * 1440);
@@ -78,7 +78,7 @@ function parseTime(v: unknown): string | null {
   return `${pad(h)}:${pad(min)}`;
 }
 
-function parseCsv(text: string): string[][] {
+export function parseCsv(text: string): string[][] {
   const delim = (text.split("\n")[0].match(/;/g)?.length ?? 0) > (text.split("\n")[0].match(/,/g)?.length ?? 0) ? ";" : ",";
   const rows: string[][] = [];
   let row: string[] = [];
