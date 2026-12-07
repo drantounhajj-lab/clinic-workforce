@@ -80,6 +80,27 @@ describe("buildTimesheets", () => {
     expect(plain.entries[0]).toMatchObject({ breakMinutes: 30, breakSource: "scheduled" });
   });
 
+  it("shows automatic punches: punch-out at the end of the shift, lunch ended at its planned length, planned lunch deducted", () => {
+    const [row] = buildTimesheets(
+      base(
+        [
+          punch("in", "2027-01-11", "09:00"),
+          punch("break_start", "2027-01-11", "12:00"),
+          punch("break_end", "2027-01-11", "12:30", { method: "auto", flags: ["auto_lunch_end"] }),
+          punch("out", "2027-01-11", "17:00", { method: "auto", flags: ["auto_out"] }),
+          punch("in", "2027-01-12", "09:00"),
+          punch("out", "2027-01-12", "17:00", { method: "auto", flags: ["auto_out"] }),
+        ],
+        [shift("2027-01-11", "09:00", "17:00", 30), shift("2027-01-12", "09:00", "17:00", 30)],
+      ),
+    );
+    expect(row.entries[0]).toMatchObject({ breakMinutes: 30, breakSource: "punched", paidMinutes: 450 });
+    expect(row.entries[0].notes).toEqual(expect.arrayContaining(["auto_out", "auto_lunch_end"]));
+    expect(row.entries[1]).toMatchObject({ breakMinutes: 30, breakSource: "scheduled", paidMinutes: 450 });
+    expect(row.entries[1].notes).toEqual(expect.arrayContaining(["auto_out", "planned_break"]));
+    expect(row.issues).toEqual([]);
+  });
+
   it("keeps a shift that crosses midnight on the day it started", () => {
     const [row] = buildTimesheets(base([punch("in", "2027-01-08", "22:00"), punch("out", "2027-01-09", "06:00")], [shift("2027-01-08", "22:00", "06:00", 0, "2027-01-09")]));
     expect(row.entries[0]).toMatchObject({ date: "2027-01-08", minutes: 480, paidMinutes: 480 });

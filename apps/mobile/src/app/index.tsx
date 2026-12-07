@@ -33,6 +33,7 @@ export default function ClockScreen() {
   const handled = useRef(false);
   const [queued, setQueued] = useState<QueuedPunch[]>([]);
   const [action, setAction] = useState<PunchKind | null>(null);
+  const [loadedAt, setLoadedAt] = useState(0);
 
   const load = useCallback(async () => {
     if (!me) return;
@@ -44,6 +45,7 @@ export default function ClockScreen() {
         : Promise.resolve({ data: [] }),
     ]);
     setPunches((p.data as Punch[]) ?? []);
+    setLoadedAt(Date.now());
     const first = ((s.data as Shift[]) ?? [])[0] ?? null;
     setNextShift(first);
     setShiftStarted(!!first && Date.parse(first.starts_at) <= Date.now());
@@ -81,7 +83,13 @@ export default function ClockScreen() {
   // Where I stand, counting punches still waiting on the phone.
   const lastKind: string | undefined = queued.length ? queued[queued.length - 1].kind : punches[0]?.kind;
   const state: "off" | "working" | "on_break" = lastKind === "in" || lastKind === "break_end" ? "working" : lastKind === "break_start" ? "on_break" : "off";
-  const options: PunchKind[] = state === "working" ? ["out", "break_start"] : state === "on_break" ? ["break_end", "out"] : ["in"];
+  // Punched out automatically at the end of the shift (in the last 10 hours): a real punch-out can replace it.
+  const last = punches[0];
+  const autoOutAt =
+    state === "off" && !queued.length && last?.kind === "out" && (last.flags ?? []).includes("auto_out") && loadedAt - Date.parse(last.occurred_at) < 10 * 3_600_000
+      ? last.occurred_at
+      : null;
+  const options: PunchKind[] = state === "working" ? ["out", "break_start"] : state === "on_break" ? ["break_end", "out"] : autoOutAt ? ["in", "out"] : ["in"];
   const chosen: PunchKind = action && options.includes(action) ? action : options[0];
   const clockedIn = state !== "off";
 
@@ -243,9 +251,10 @@ export default function ClockScreen() {
 
       <Card>
         <Text style={styles.action}>
-          {t.punchActions[chosen]}
+          {autoOutAt && chosen === "out" ? t.stillWorkingOut : t.punchActions[chosen]}
           {clinic ? ` · ${clinic.name}` : ""}
         </Text>
+        {autoOutAt && <Muted small>{t.autoOutNotice(fmtTime(autoOutAt))}</Muted>}
         {state !== "off" && punches[0] && !queued.length && (
           <Muted small>{(state === "on_break" ? t.onBreakSince : t.workingSince)(fmtTime(punches[0].occurred_at))}</Muted>
         )}

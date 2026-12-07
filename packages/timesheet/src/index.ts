@@ -178,12 +178,16 @@ export function buildTimesheets(input: TimesheetInput): TimesheetRow[] {
     // Breaks punched during the open work period
     let breakStart: Date | null = null;
     let punchedBreak = 0;
+    // Flags on the break punches of the open work period (e.g. a lunch ended automatically)
+    let breakFlags: string[] = [];
     const punchedBreaks = new Map<WorkEntry, number>();
     const make = (inP: TsPunch | null, outP: TsPunch | null): WorkEntry => {
       const ref = inP ?? outP!;
       const l = loc.get(ref.locationId);
       const minutes = inP && outP ? Math.round((outP.occurredAt.getTime() - inP.occurredAt.getTime()) / 60000) : 0;
-      const notes = [...new Set([inP, outP].filter((x): x is TsPunch => !!x).flatMap((x) => [...(x.method === "manual" ? ["manual"] : []), ...x.flags]))];
+      const notes = [
+        ...new Set([...[inP, outP].filter((x): x is TsPunch => !!x).flatMap((x) => [...(x.method === "manual" ? ["manual"] : []), ...x.flags]), ...breakFlags]),
+      ];
       return {
         personId,
         companyId,
@@ -209,6 +213,7 @@ export function buildTimesheets(input: TimesheetInput): TimesheetRow[] {
       }
       if (p.kind === "break_end") {
         if (open && breakStart) punchedBreak += Math.round((p.occurredAt.getTime() - breakStart.getTime()) / 60000);
+        if (open) breakFlags.push(...p.flags.filter((f) => f !== "auto_break_end"));
         breakStart = null;
         continue;
       }
@@ -226,6 +231,7 @@ export function buildTimesheets(input: TimesheetInput): TimesheetRow[] {
       }
       breakStart = null;
       punchedBreak = 0;
+      breakFlags = [];
     }
     if (open) {
       const still = input.now.getTime() - open.occurredAt.getTime() < maxMinutes * 60000;
@@ -257,6 +263,8 @@ export function buildTimesheets(input: TimesheetInput): TimesheetRow[] {
         } else if (best && !usedBreaks.has(best.id) && best.unpaidBreakMinutes > 0 && e.minutes > best.unpaidBreakMinutes) {
           e.breakMinutes = best.unpaidBreakMinutes;
           e.breakSource = "scheduled";
+          // Lunch not punched: the planned one is deducted
+          e.notes.push("planned_break");
           usedBreaks.add(best.id);
         }
         if (!best && !e.notes.includes("no_shift")) e.notes.push("no_shift");

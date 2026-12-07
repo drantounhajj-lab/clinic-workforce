@@ -17,6 +17,8 @@ interface ClinicForm {
   early_punch_limit_min: number;
   /** Empty = no late alerts */
   late_alert_minutes: string;
+  /** Empty = no automatic punch-out */
+  auto_out_after_minutes: string;
 }
 
 const emptyForm = (companyId: string): ClinicForm => ({
@@ -29,6 +31,7 @@ const emptyForm = (companyId: string): ClinicForm => ({
   geofence_radius_m: 150,
   early_punch_limit_min: 15,
   late_alert_minutes: "10",
+  auto_out_after_minutes: "120",
 });
 
 export function Clinics() {
@@ -76,6 +79,7 @@ export function Clinics() {
       geofence_radius_m: f.geofence_radius_m,
       early_punch_limit_min: f.early_punch_limit_min,
       late_alert_minutes: f.late_alert_minutes.trim() ? Math.min(240, Math.max(1, Math.round(Number(f.late_alert_minutes)))) : null,
+      auto_out_after_minutes: f.auto_out_after_minutes.trim() ? Math.min(720, Math.max(30, Math.round(Number(f.auto_out_after_minutes)))) : null,
     };
     await run(async () => {
       if (id) must(await supabase.from("locations").update(row).eq("id", id));
@@ -95,6 +99,7 @@ export function Clinics() {
     geofence_radius_m: l.geofence_radius_m,
     early_punch_limit_min: l.early_punch_limit_min,
     late_alert_minutes: l.late_alert_minutes == null ? "" : String(l.late_alert_minutes),
+    auto_out_after_minutes: l.auto_out_after_minutes == null ? "" : String(l.auto_out_after_minutes),
   });
 
   return (
@@ -219,6 +224,10 @@ export function Clinics() {
                 <div>
                   <dt>{t.lateAlert}</dt>
                   <dd>{l.late_alert_minutes == null ? "—" : `${l.late_alert_minutes} min`}</dd>
+                </div>
+                <div>
+                  <dt>{t.autoOut}</dt>
+                  <dd>{l.auto_out_after_minutes == null ? "—" : `${l.auto_out_after_minutes} min`}</dd>
                 </div>
               </dl>
               <CoverageRules locationId={l.id} />
@@ -382,6 +391,11 @@ companies: Company[];
           <span>{t.lateAlert}</span>
           <input id="c-late" type="number" min={1} max={240} value={f.late_alert_minutes} onChange={(e) => set({ ...f, late_alert_minutes: e.target.value })} />
           <span className="muted small">{t.lateAlertHint}</span>
+        </label>
+        <label className="field" htmlFor="c-auto-out">
+          <span>{t.autoOut}</span>
+          <input id="c-auto-out" type="number" min={30} max={720} value={f.auto_out_after_minutes} onChange={(e) => set({ ...f, auto_out_after_minutes: e.target.value })} />
+          <span className="muted small">{t.autoOutHint}</span>
         </label>
       </div>
       <div className="stack">

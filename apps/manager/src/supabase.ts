@@ -42,6 +42,7 @@ export interface Location {
   geofence_radius_m: number;
   early_punch_limit_min: number;
   late_alert_minutes: number | null;
+  auto_out_after_minutes: number | null;
 }
 
 export interface LocationWifi {

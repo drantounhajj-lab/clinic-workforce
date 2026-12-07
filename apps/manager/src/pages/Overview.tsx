@@ -13,6 +13,7 @@ interface Attendance {
   ends_at: string;
   in_at: string | null;
   out_at: string | null;
+  auto_out?: boolean;
   status: "expected" | "working" | "on_break" | "late" | "no_show" | "done" | "time_off";
 }
 
@@ -220,6 +221,7 @@ export function Overview() {
                         {t.attendanceStatus[a.status]}
                         {a.in_at ? ` · ${t.punchKinds.in.toLowerCase()} ${hm(a.in_at, a.location_id)}` : ""}
                         {a.out_at ? ` · ${t.punchKinds.out.toLowerCase()} ${hm(a.out_at, a.location_id)}` : ""}
+                        {a.auto_out ? ` (${t.autoOutShort})` : ""}
                       </td>
                     </tr>
                   ))}

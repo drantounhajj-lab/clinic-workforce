@@ -1319,7 +1319,8 @@ describe("Nov 28: breaks, offline, alerts, import, policies, forms, surveys, cou
     expect(Date.parse(r.occurred_at)).toBe(Date.parse(t48));
     expect(r.flags).toContain("offline");
     const t80 = await ago(80 * 60);
-    const late = await db.rpc<{ occurred_at: string }>(ines, "punch_with_location", [ids.hull, NEAR.lat, NEAR.lon, 10, null, false, true, t80, "out"]);
+    const late = await db.rpc<{ occurred_at: string }>(ines, "punch_with_location", [ids.hull, NEAR.lat, NEAR.lon, 10, null, false, true, t80, "in"]);
+    expect(late).toMatchObject({ accepted: true });
     expect(Date.now() - Date.parse(late.occurred_at)).toBeLessThan(60_000); // too old: the server's time is used
   });
 
@@ -2092,5 +2093,106 @@ describe("Phase 4: employee information, departures, birthdays", () => {
     const missing = await db.rpc<{ name: string }[]>(julie, "missing_birthdays");
     expect(missing.some((x) => x.name === "Marie Tremblay")).toBe(true);
     expect(missing.some((x) => x.name === "Bea Fete")).toBe(false);
+  });
+});
+
+describe("Dec 8: automatic punch-out at the end of the shift, forgotten lunch", () => {
+  const p: Record<string, string> = {};
+  const emp: Record<string, string> = {};
+  const u: Record<string, TestUser> = {};
+  const punchesOf = (who: string) =>
+    db.admin<{ kind: string; method: string; flags: string[]; occurred_at: string }>(
+      "select kind, method::text, flags, occurred_at::text from public.punches where person_id = $1 order by occurred_at, recorded_at", [p[who]]);
+  const addPunch = async (who: string, kind: string, minutes: number) =>
+    db.admin("insert into public.punches (account_id, person_id, employment_id, location_id, kind, method, occurred_at) select account_id, $1, $2, $3, $4, 'phone_geofence', now() + make_interval(mins => $5) from public.persons where id = $1",
+      [p[who], emp[who], ids.gat, kind, minutes]);
+  const addShift = async (who: string, startMin: number, endMin: number, breakMin = 30) => {
+    const [w] = await db.admin<{ w: string }>("select (date_trunc('week', (now() + make_interval(mins => $1)) at time zone 'America/Toronto'))::date::text as w", [startMin]);
+    await db.admin("insert into public.schedule_weeks (account_id, location_id, week_start, status, published_at) select account_id, id, $2, 'published', now() from public.locations where id = $1 on conflict (location_id, week_start) do update set status = 'published'", [ids.gat, w.w]);
+    await db.admin("insert into public.shifts (account_id, location_id, week_start, employment_id, starts_at, ends_at, unpaid_break_minutes) select account_id, id, $2, $3, now() + make_interval(mins => $4), now() + make_interval(mins => $5), $6 from public.locations where id = $1",
+      [ids.gat, w.w, emp[who], startMin, endMin, breakMin]);
+  };
+
+  beforeAll(async () => {
+    const people = await db.as<{ id: string; email: string }>(
+      tony,
+      "insert into public.persons (first_name, last_name, email) values ('Amy', 'Auto', 'amy.auto@example.com'), ('Ben', 'Lunch', 'ben.auto@example.com'), ('Cal', 'Soon', 'cal.auto@example.com'), ('Dan', 'Break', 'dan.auto@example.com'), ('Eve', 'Off', 'eve.auto@example.com') returning id, email",
+    );
+    for (const x of people) p[x.email.split(".")[0]] = x.id;
+    for (const who of ["amy", "ben", "cal", "dan", "eve"]) {
+      const [e] = await db.as<{ id: string }>(tony, "insert into public.employments (person_id, company_id, start_date) values ($1, $2, current_date - 5) returning id", [p[who], ids.coQc]);
+      await db.as(tony, "insert into public.employment_locations (employment_id, location_id) values ($1, $2)", [e.id, ids.gat]);
+      emp[who] = e.id;
+      u[who] = await db.createUser(`${who}.auto@example.com`);
+    }
+  });
+
+  it("2 hours after the shift ended: punched out at the end of the shift, once; a forgotten lunch ends at its planned length", async () => {
+    await addShift("amy", -400, -130);
+    await addPunch("amy", "in", -405);
+    await addShift("ben", -400, -150, 30);
+    await addPunch("ben", "in", -400);
+    await addPunch("ben", "break_start", -300); // never came back from lunch
+    await addShift("cal", -300, -60); // ended only an hour ago
+    await addPunch("cal", "in", -300);
+
+    await db.admin("select app.check_attendance()");
+    const amy = await punchesOf("amy");
+    expect(amy.map((x) => [x.kind, x.method])).toEqual([["in", "phone_geofence"], ["out", "auto"]]);
+    expect(amy[1].flags).toEqual(["auto_out"]);
+    const [{ shift_end }] = await db.admin<{ shift_end: string }>("select ends_at::text as shift_end from public.shifts where employment_id = $1", [emp.amy]);
+    expect(Date.parse(amy[1].occurred_at)).toBe(Date.parse(shift_end));
+    expect((await db.admin("select 1 from app.notifications where person_id = $1 and title = 'Départ pointé automatiquement'", [p.amy])).length).toBe(1);
+
+    const ben = await punchesOf("ben");
+    expect(ben.map((x) => x.kind)).toEqual(["in", "break_start", "break_end", "out"]);
+    expect(ben[2]).toMatchObject({ method: "auto", flags: ["auto_lunch_end"] });
+    expect(Date.parse(ben[2].occurred_at) - Date.parse(ben[1].occurred_at)).toBe(30 * 60_000);
+    expect(ben[3].flags).toEqual(["auto_out"]);
+    expect(await db.admin("select app.punch_state($1) s", [p.ben])).toEqual([{ s: "off" }]);
+
+    expect((await punchesOf("cal")).map((x) => x.kind)).toEqual(["in"]);
+
+    await db.admin("select app.check_attendance()");
+    expect(await punchesOf("amy")).toHaveLength(2);
+    expect((await db.admin("select 1 from app.notifications where person_id = $1 and title = 'Départ pointé automatiquement'", [p.amy])).length).toBe(1);
+  });
+
+  it("a real punch-out after the automatic one replaces it, flagged; the automatic one stays in the history", async () => {
+    expect(await db.rpc(u.amy, "my_punch_state")).toMatchObject({ state: "off" });
+    expect((await db.rpc<{ auto_out_at: string | null }>(u.amy, "my_punch_state")).auto_out_at).not.toBeNull();
+    const r = await db.rpc<{ accepted: boolean; kind: string }>(u.amy, "punch_with_location", [ids.gat, NEAR.lat, NEAR.lon, 10, null, false, false, null, "out"]);
+    expect(r).toMatchObject({ accepted: true, kind: "out" });
+    const amy = await punchesOf("amy");
+    expect(amy.map((x) => x.kind)).toEqual(["in", "out"]);
+    expect(amy[1].flags).toContain("after_auto_out");
+    expect(amy[1].method).toBe("phone_geofence");
+    expect(await db.admin("select action from public.punch_history where person_id = $1", [p.amy])).toEqual([{ action: "delete" }]);
+    expect((await db.rpc<{ auto_out_at: string | null }>(u.amy, "my_punch_state")).auto_out_at).toBeNull();
+    // Off without an automatic punch-out: punching out is still refused
+    expect(await db.rpc(u.cal, "punch_with_location", [ids.gat, NEAR.lat, NEAR.lon, 10, null, false, false, null, "break_end"])).toMatchObject({ accepted: false, reason: "not_on_break" });
+  });
+
+  it("punching out during a lunch that ran long ends the lunch at its planned length; the setting can be turned off", async () => {
+    await addPunch("dan", "in", -180);
+    await addPunch("dan", "break_start", -120);
+    const r = await db.rpc<{ accepted: boolean }>(u.dan, "punch_with_location", [ids.gat, NEAR.lat, NEAR.lon, 10, null, false, false, null, "out"]);
+    expect(r.accepted).toBe(true);
+    const dan = await punchesOf("dan");
+    expect(dan.map((x) => x.kind)).toEqual(["in", "break_start", "break_end", "out"]);
+    expect(dan[2].flags).toEqual(["auto_lunch_end"]);
+    expect(Date.parse(dan[2].occurred_at) - Date.parse(dan[1].occurred_at)).toBe(30 * 60_000);
+    expect(await db.admin("select app.punch_state($1) s", [p.dan])).toEqual([{ s: "off" }]);
+
+    // Off at this clinic: nothing automatic; back on, done at the next check
+    await db.as(tony, "update public.locations set auto_out_after_minutes = null where id = $1", [ids.gat]);
+    await addShift("eve", -400, -130);
+    await addPunch("eve", "in", -400);
+    await db.admin("select app.check_attendance()");
+    expect((await punchesOf("eve")).map((x) => x.kind)).toEqual(["in"]);
+    await db.as(tony, "update public.locations set auto_out_after_minutes = 120 where id = $1", [ids.gat]);
+    await db.admin("select app.check_attendance()");
+    expect((await punchesOf("eve")).map((x) => x.kind)).toEqual(["in", "out"]);
+    expect(await db.as(julie, "update public.locations set auto_out_after_minutes = 10 where id = $1 returning 1", [ids.gat]).catch((e) => String(e))).toContain("check");
   });
 });

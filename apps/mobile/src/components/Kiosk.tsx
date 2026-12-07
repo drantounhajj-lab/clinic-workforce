@@ -66,7 +66,7 @@ function Station() {
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   // After the PIN, when there's a choice (break or leave): who, the PIN and the choices
-  const [choice, setChoice] = useState<{ pin: string; name: string; options: string[] } | null>(null);
+  const [choice, setChoice] = useState<{ pin: string; name: string; options: string[]; autoOutAt: string | null } | null>(null);
   const choiceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { width } = useWindowDimensions();
   const clearTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -123,7 +123,7 @@ function Station() {
     }
     const options = (data.options as string[]) ?? ["in"];
     if (options.length === 1) return punch(value, options[0]);
-    setChoice({ pin: value, name: data.first_name as string, options });
+    setChoice({ pin: value, name: data.first_name as string, options, autoOutAt: (data.auto_out_at as string | null) ?? null });
     if (choiceTimer.current) clearTimeout(choiceTimer.current);
     choiceTimer.current = setTimeout(() => {
       setChoice(null);
@@ -183,8 +183,16 @@ function Station() {
             {choice && (
               <View style={styles.choice}>
                 <Text style={styles.pinLabel}>{t.kioskChoose(choice.name)}</Text>
+                {choice.autoOutAt && <Text style={styles.pinLabel}>{t.autoOutNotice(fmtTime(choice.autoOutAt))}</Text>}
                 {choice.options.map((k, i) => (
-                  <Button key={k} big variant={i === 0 ? "primary" : "dark"} title={t.punchActions[k]} busy={busy} onPress={() => punch(choice.pin, k)} />
+                  <Button
+                    key={k}
+                    big
+                    variant={i === 0 ? "primary" : "dark"}
+                    title={choice.autoOutAt && k === "out" ? t.stillWorkingOut : t.punchActions[k]}
+                    busy={busy}
+                    onPress={() => punch(choice.pin, k)}
+                  />
                 ))}
                 <Button
                   variant="ghost"
