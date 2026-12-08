@@ -193,6 +193,8 @@ describe("payroll: holiday pay, codes, file", () => {
     expect(payrollCsv(people, { regular: "100" })).toBe(
       'employee_number,name,code,hours\r\n0042,"Tremblay, Marie",100,75.50\r\n0042,"Tremblay, Marie",OT,1.50\r\n0042,"Tremblay, Marie",STAT,8.00\r\n0042,"Tremblay, Marie",VAC,8.00\r\n',
     );
+    expect(payrollCsv(people, {}, { decimal: "," })).toContain('0042,"Tremblay, Marie",REG,"75,50"');
+    expect(payrollCsv(people, {}, { decimal: ",", layout: "columns" })).toContain('"75,50","1,50"');
     const cols = payrollCsv(people, {}, { layout: "columns", delimiter: ";", decimal: ",", header: false });
     expect(cols).toBe("0042;Tremblay, Marie;75,50;1,50;8,00;0,00;8,00;0,00;0,00;0,00\r\n");
   });
@@ -221,4 +223,27 @@ describe("appointments from the patient schedule", () => {
     expect(parseMoney("(12.50)")).toBe(-1250);
     expect(parseMinutes("1h30")).toBe(90);
   });
+});
+
+it("does not deduct an Ottawa break from Gatineau work", () => {
+  const day = "2027-01-05";
+  const other = {...shift(day,"08:00","16:00"), employmentId:"marie-on",locationId:"ottawa"};
+  const [row] = buildTimesheets(base([punch("in",day,"08:00"),punch("out",day,"16:00")],[other]));
+  expect(row.paidMinutes).toBe(480);
+  expect(row.entries[0].shiftId).toBeNull();
+});
+
+it("does not repeat vacation in a second company's historical payroll row", () => {
+  const on = {employmentId:"marie-on",locationId:"ottawa"};
+  const input = base([punch("in","2026-12-29","08:00",on),punch("out","2026-12-29","16:00",on),
+    punch("in","2027-01-04","08:00"),punch("out","2027-01-04","16:00")],[],
+    {timeOff:[{personId:"marie",type:"vacation",startDate:"2027-01-05",endDate:"2027-01-05",paidHours:8}]});
+  expect(buildPayroll({...input,holidays:[]}).reduce((s,r)=>s+(r.leaveMinutes.vacation??0),0)).toBe(480);
+});
+
+it("exports recorded time without assuming the planned lunch was taken",()=>{
+  const day="2027-01-04";
+  const [r]=buildTimesheets(base([punch("in",day,"08:00"),punch("out",day,"16:00")],[shift(day,"08:00","16:00")],{recordedBreaksOnly:true}));
+  expect(r.paidMinutes).toBe(480);
+  expect(r.entries[0].notes).toContain("planned_break");
 });

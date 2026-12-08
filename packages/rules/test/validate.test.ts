@@ -368,3 +368,43 @@ describe("staffing ratios (phase 2)", () => {
     ])).toEqual(["need-asst 11:00-14:00"]);
   });
 });
+
+describe("Quebec and Ontario scheduling safeguards",()=>{
+  it("distinguishes Ontario daily review, consecutive rest and short turnaround",()=>{
+    const a=shift("luc-on","ottawa",0,"08:00","17:00");
+    const b=shift("luc-on","ottawa",0,"22:00","23:00",0);
+    expect(codes(run([a,b]))).toEqual(expect.arrayContaining(["daily_limit_review","daily_rest"]));
+    expect(codes(run([a,b]))).not.toContain("between_shifts");
+    const late=shift("luc-on","ottawa",0,"13:00","22:00");
+    const early=shift("luc-on","ottawa",1,"05:00","13:00");
+    expect(codes(run([late,early]))).toContain("between_shifts");
+    expect(codes(run([late,shift("luc-on","ottawa",1,"06:00","14:00")]))).not.toContain("between_shifts");
+  });
+  it("honours a longer regular Ontario day and distinguishes 44 from 48 hours",()=>{
+    const days=[0,1,2,3,4].map(d=>shift("luc-on","ottawa",d,"08:00","18:00"));
+    const extra={employments:employments.map(e=>({...e,usualDayMinutes:570}))};
+    expect(codes(run(days,extra))).not.toContain("daily_limit_review");
+    expect(codes(run(days,extra))).toContain("overtime");
+    expect(codes(run(days,extra))).not.toContain("weekly_limit_review");
+    expect(codes(run([...days,shift("luc-on","ottawa",5,"08:00","09:00",0)],extra))).toContain("weekly_limit_review");
+  });
+  it("checks the Quebec normal day plus two hours, variable days and weekly refusal threshold",()=>{
+    const qc=(day:number,end:string)=>shift("marie-qc","gatineau",day,"07:00",end,60);
+    const usual={employments:employments.map(e=>({...e,usualDayMinutes:480}))};
+    expect(codes(run([qc(0,"18:00")],usual))).not.toContain("daily_limit_review");
+    expect(codes(run([qc(0,"18:01")],usual))).toContain("daily_limit_review");
+    expect(codes(run([qc(0,"20:01")],{employments:employments.map(e=>({...e,variableDay:true}))}))).toContain("daily_limit_review");
+    expect(codes(run([0,1,2,3,4].map(d=>qc(d,"18:01"))))).toContain("weekly_limit_review");
+    expect(codes(run([0,1,2,3,4].map(d=>qc(d,"18:00"))))).not.toContain("weekly_limit_review");
+  });
+  it("flags a second meal break on a long shift",()=>{
+    const long=shift("luc-on","ottawa",0,"08:00","20:00",30);
+    expect(run([long]).issues.find(i=>i.code==="meal_break_missing")?.details.requiredMinutes).toBe(60);
+  });
+});
+
+it("does not treat a change of task as a meal break",()=>{
+  const morning=shift("luc-on","ottawa",0,"08:00","12:00",0);
+  expect(codes(run([morning,shift("luc-on","ottawa",0,"12:00","15:00",0)]))).toContain("meal_break_missing");
+  expect(codes(run([morning,shift("luc-on","ottawa",0,"12:30","15:00",0)]))).not.toContain("meal_break_missing");
+});

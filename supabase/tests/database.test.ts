@@ -484,7 +484,7 @@ describe("punch-only staff, shift exchanges and custom roles", () => {
     await expect(
       db.as(coord, "insert into public.employment_locations (employment_id, location_id) values ($1, $2)", [ids.empLuc, ids.gat]),
     ).rejects.toThrow();
-    expect(await db.as(coord, "select * from public.punches where person_id <> app.my_person_id()")).toHaveLength(0);
+    expect(await db.as(coord, "select id from public.punches where person_id <> app.my_person_id()")).toHaveLength(0);
     expect(await db.as(coord, "update public.locations set geofence_radius_m = 999 where id = $1 returning id", [ids.gat])).toHaveLength(0);
     expect(await db.rpc(coord, "kiosk_current_code", [ids.gat])).toMatchObject({ ok: false });
 
@@ -977,7 +977,7 @@ describe("phase 1: changed shifts, copy week, cross-company privacy", () => {
     await db.as(julie, "update public.shifts set notes = 'Formation confidentielle' where id = $1", [g]);
     // No direct access to the Gatineau shift or employment (pay, position)
     expect(await db.as(olivia, "select id from public.shifts where id = $1", [g])).toHaveLength(0);
-    expect(await db.as(olivia, "select hourly_rate_cents from public.employments where id = $1", [e.paulQc])).toHaveLength(0);
+    await expect(db.as(olivia, "select hourly_rate_cents from public.employments where id = $1", [e.paulQc])).rejects.toThrow(/permission denied/);
     // ...but the conflict is visible
     const busy = await db.rpc<{ shifts: Record<string, unknown>[]; employments: Record<string, unknown>[] }>(olivia, "busy_shifts", [[p.paul], at(0, 0), at(7, 0)]);
     const there = busy.shifts.find((x) => x.id === g)!;
@@ -2241,20 +2241,24 @@ describe("Dec 8: payroll — holidays, balances, locked periods", () => {
     expect(await db.admin("select 1 from public.leave_ledger where person_id = $1 and kind = 'sick'", [ids.luc])).toHaveLength(0);
   });
 
-  it("locking a pay period: everyone approved, vacation accrued, punches and approvals frozen; unlocking needs a reason", async () => {
+  it("locking a pay period: everyone approved, no vacation accrual, punches and approvals frozen; unlocking needs a reason", async () => {
     const start = await lastPeriod();
-    const rows = JSON.stringify([{ person_id: ids.marie, regular_minutes: 4800, overtime_minutes: 0, accrual_base_minutes: 4800 }]);
+    const rows = JSON.stringify([{ person_id: ids.marie, regular_minutes: 4800, overtime_minutes: 0 }]);
     expect(await db.rpc(julie, "lock_pay_period", [ids.coQc, start, rows])).toMatchObject({ ok: false, reason: "not_allowed" });
     expect(await db.rpc(tony, "lock_pay_period", [ids.coQc, start, rows])).toMatchObject({ ok: false, reason: "not_approved" });
     const end = (await db.admin<{ e: string }>("select ($1::date + 14)::text as e", [start]))[0].e;
     await db.as(tony, "insert into public.timesheet_approvals (company_id, person_id, period_start, period_end, regular_minutes, overtime_minutes) values ($1, $2, $3, $4, 4800, 0) on conflict do nothing", [ids.coQc, ids.marie, start, end]);
     const current = (await db.admin<{ s: string }>("select ($1::date + 14)::text as s", [start]))[0].s;
     expect(await db.rpc(tony, "lock_pay_period", [ids.coQc, current, "[]"])).toMatchObject({ ok: false, reason: "not_over" });
+    const [approved] = JSON.parse(rows);
+    for (const bad of [[approved, approved], [{...approved, regular_minutes: 4900}], [{...approved, accrual_base_minutes: 50000}]]) {
+      expect(await db.rpc(tony, "lock_pay_period", [ids.coQc, start, JSON.stringify(bad)])).toMatchObject({ok:false,reason:"invalid"});
+    }
     const lock = await db.rpc<{ ok: boolean; lock_id: string }>(tony, "lock_pay_period", [ids.coQc, start, rows]);
     expect(lock.ok).toBe(true);
     expect(await db.rpc(tony, "lock_pay_period", [ids.coQc, start, rows])).toMatchObject({ ok: false, reason: "already_locked" });
     const accrual = await db.admin<{ hours: string }>("select hours::text from public.leave_ledger where lock_id = $1", [lock.lock_id]);
-    expect(accrual).toEqual([{ hours: "3.20" }]); // 80 h × 4 %
+    expect(accrual).toEqual([]);
 
     const inPeriod = `${start} 10:00:00-05`;
     await expect(db.admin("insert into public.punches (account_id, person_id, employment_id, location_id, kind, method, occurred_at) select account_id, $1, $2, $3, 'in', 'manual', $4 from public.persons where id = $1", [ids.marie, ids.empMarie, ids.gat, inPeriod])).rejects.toThrow(/period_locked/);
@@ -2528,4 +2532,92 @@ describe("Dec 8: chat attachments, push receipts, multi-day partial leave, Ontar
     expect(await db.admin("select 1 from app.notifications where person_id = $1 and title = 'Politique de surveillance électronique requise'", [owner])).toHaveLength(1);
     await db.admin("delete from public.persons where email like 'emp%.on@example.com'");
   });
+});
+
+describe("Employer boundaries and payroll integrity", () => {
+  it("limits a dual employee's balances to the manager's own employer", async () => {
+    const [p] = await db.as<{id:string}>(tony, "insert into public.persons(first_name,last_name,email) values ('Dual','Employee','dual@example.com') returning id");
+    for (const [company, clinic] of [[ids.coQc,ids.gat],[ids.coOn,ids.ott]]) {
+      const [e] = await db.as<{id:string}>(tony,"insert into public.employments(person_id,company_id) values ($1,$2) returning id",[p.id,company]);
+      await db.as(tony,"insert into public.employment_locations(employment_id,location_id) values ($1,$2)",[e.id,clinic]);
+    }
+    const adjust = (u:TestUser, company:string) => db.rpc<{ok:boolean;balances?:{company_id:string}[]}>(u,"adjust_balance",[p.id,company,"vacation",8,"opening",null]);
+    expect((await adjust(tony,ids.coOn)).ok).toBe(true);
+    expect.soft((await adjust(julie,ids.coOn)).ok).toBe(false);
+    const local = await adjust(julie,ids.coQc);
+    expect(local.ok).toBe(true);
+    expect.soft(local.balances?.map(b=>b.company_id)).toEqual([ids.coQc]);
+    expect.soft(await db.as(julie,"select * from public.leave_ledger where person_id=$1 and company_id=$2",[p.id,ids.coOn])).toHaveLength(0);
+    const detail = await db.rpc<{balances:{company_id:string}[]}>(julie,"person_balances",[p.id]);
+    expect(detail.balances.map(b=>b.company_id)).toEqual([ids.coQc]);
+  });
+  const lastPeriod = async () =>
+    (await db.admin<{ s: string }>("select (date '2026-01-04' + 14 * floor(((now() at time zone 'America/Toronto')::date - date '2026-01-04') / 14.0)::int - 14)::text as s"))[0].s;
+
+  it("rejects empty payroll locks", async () => {
+    expect(await db.rpc(tony,"lock_pay_period",[ids.coQc,await lastPeriod(),"[]"])).toMatchObject({ok:false,reason:"invalid"});
+  });
+});
+
+describe("Clinic privacy and draft assignment", () => {
+  it("keeps contact details out of colleague queries and other clinics", async () => {
+    expect(await db.as(marie,"select email,phone,user_id from public.persons where id=$1",[ids.luc])).toEqual([]);
+    expect(await db.as(julie,"select email,phone from public.persons where id=$1",[ids.luc])).toEqual([]);
+    expect(await db.as(marie,"select email from public.persons where id=$1",[ids.marie])).toHaveLength(1);
+    expect(await db.as(julie,"select email from public.persons where id=$1",[ids.marie])).toHaveLength(1);
+    expect(await db.rpc(stranger,"staff_directory")).toEqual([]);
+    expect(await db.rpc(marie,"person_profile",[ids.luc])).toMatchObject({ok:false});
+  });
+  it("checks permissions, rolls back stale batches and only fills a draft once", async () => {
+    const [role] = await db.admin<{id:string}>("select job_role_id id from public.employments where id=$1",[ids.empMarie]);
+    const [jr] = await db.admin<{id:string}>("insert into public.job_roles(account_id,name_fr,name_en) select account_id,'Draft test','Draft test' from public.persons where id=$1 returning id",[ids.marie]);
+    await db.admin("update public.employments set job_role_id=$1 where id=$2",[jr.id,ids.empMarie]);
+    const monday="2034-01-02";
+    await db.as(tony,"insert into public.schedule_weeks(location_id,week_start) values($1,$2)",[ids.gat,monday]);
+    const [s]=await db.as<{id:string;version:string}>(tony,"insert into public.shifts(location_id,week_start,job_role_id,starts_at,ends_at) values($1,$2,$3,'2034-01-02 13:00Z','2034-01-02 17:00Z') returning id,updated_at::text version",[ids.gat,monday,jr.id]);
+    const item={...s,employment:ids.empMarie};
+    const apply=(user:TestUser,items:unknown[])=>db.rpc(user,"assign_draft",[ids.gat,monday,JSON.stringify(items)]);
+    expect(await apply(marie,[item])).toMatchObject({ok:false,reason:"not_allowed"});
+    await db.admin("update public.credentials set blocks_scheduling=false where person_id=$1",[ids.marie]);
+    await db.admin("insert into public.availability_exceptions(account_id,person_id,date,status,kind) select account_id,id,$2,'approved','unavailable' from public.persons where id=$1",[ids.marie,monday]);
+    expect(await apply(julie,[item])).toMatchObject({ok:false});
+    await db.admin("delete from public.availability_exceptions where person_id=$1 and date=$2",[ids.marie,monday]);
+    await db.admin("insert into public.availability_exceptions(account_id,person_id,date,status,kind) select account_id,id,$2,'approved','available' from public.persons where id=$1",[ids.marie,monday]);
+    expect(await apply(julie,[item,item])).toMatchObject({ok:false});
+    expect(await db.admin("select employment_id from public.shifts where id=$1",[s.id])).toEqual([{employment_id:null}]);
+    expect(await apply(julie,[item])).toMatchObject({ok:true,count:1});
+    expect(await apply(julie,[item])).toMatchObject({ok:false});
+    await db.admin("update public.employments set job_role_id=$1 where id=$2",[role.id,ids.empMarie]);
+  });
+});
+
+it("limits raw punch data, rates and employer identifiers",async()=>{
+  await expect(db.as(julie,"select latitude,longitude,wifi_bssid from public.punches")).rejects.toThrow(/permission denied/);
+  await expect(db.as(marie,"select payroll_number,hourly_rate_cents from public.employments")).rejects.toThrow(/permission denied/);
+  expect(await db.rpc(marie,"staff_identifiers")).toEqual({});
+  expect(await db.admin("select id from public.punches where latitude is not null or longitude is not null or wifi_bssid is not null")).toHaveLength(0);
+});
+
+it("restricts unpartitioned HR, profile and notification access across current and past employers", async()=>{
+  const [p]=await db.as<{id:string}>(tony,"insert into public.persons(first_name,last_name,email) values ('Test','Privacy','privacy3@example.com') returning id");
+  for(const [company,site] of [[ids.coQc,ids.gat],[ids.coOn,ids.ott]]){
+    const [e]=await db.as<{id:string}>(tony,"insert into public.employments(person_id,company_id,start_date) values ($1,$2,current_date-10) returning id",[p.id,company]);
+    await db.as(tony,"insert into public.employment_locations(employment_id,location_id) values ($1,$2)",[e.id,site]);
+    if(company===ids.coQc){
+      expect(await db.rpc(julie,"person_profile",[p.id])).toMatchObject({ok:true});
+      await db.admin("insert into public.person_profiles(person_id,account_id,city) select id,account_id,'Test' from public.persons where id=$1",[p.id]);
+    }
+  }
+  expect(await db.rpc(julie,"person_profile",[p.id])).toMatchObject({ok:false});
+  expect(await db.as(julie,"select city from public.person_profiles where person_id=$1",[p.id])).toEqual([]);
+  expect(await db.rpc(tony,"person_profile",[p.id])).toMatchObject({ok:true});
+  expect(await db.rpc(tony,"add_person_record",[p.id,"note","Restricted","Private"])).toMatchObject({ok:true});
+  expect(await db.rpc(julie,"add_person_record",[p.id,"note","Blocked","Private"])).toMatchObject({ok:false});
+  expect(await db.as(julie,"select title from public.person_records where person_id=$1",[p.id])).toEqual([]);
+  expect(await db.as(julie,"select app.can_read_file(app.my_account_id()::text||'/people/'||$1::text||'/test.pdf') ok",[p.id])).toEqual([{ok:false}]);
+  expect(await db.admin("select user_id from public.persons where id=any(app.hr_contacts($1))",[p.id])).toEqual([{user_id:tony.id}]);
+  await db.admin("update public.employments set end_date=current_date-1 where person_id=$1 and company_id=$2",[p.id,ids.coOn]);
+  expect(await db.rpc(julie,"person_profile",[p.id])).toMatchObject({ok:false});
+  expect(await db.admin("select operation from app.hr_change_log where subject_id=$1 and source_table='person_profiles'",[p.id])).toEqual([{operation:"INSERT"}]);
+  await expect(db.as(julie,"select * from app.hr_change_log")).rejects.toThrow(/permission denied/);
 });

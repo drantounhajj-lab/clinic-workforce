@@ -21,7 +21,7 @@ export function Punches() {
     const to = new Date(zonedToUtc(addDays(date, 1), "00:00", tz).getTime() + 16 * 3_600_000).toISOString();
     supabase
       .from("punches")
-      .select("*")
+      .select("id,person_id,employment_id,location_id,kind,method,occurred_at,distance_m,flags")
       .eq("location_id", location.id)
       .gte("occurred_at", from)
       .lt("occurred_at", to)

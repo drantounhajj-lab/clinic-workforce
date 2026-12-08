@@ -96,6 +96,8 @@ export interface RoleAssignment {
 }
 
 export interface Employment {
+  usual_day_minutes?: number | null;
+  variable_day?: boolean;
   id: string;
   person_id: string;
   company_id: string;

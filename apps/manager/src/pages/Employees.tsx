@@ -22,6 +22,8 @@ interface EmployeeDraft {
   desired: string;
   min: string;
   max: string;
+  usual: string;
+  variable: boolean;
 }
 
 const toMinutes = (h: string) => (h.trim() === "" ? null : Math.round(Number(h.replace(",", ".")) * 60));
@@ -75,7 +77,7 @@ export function Employees() {
       payrollNumber: "",
       desired: "",
       min: "",
-      max: "",
+      max: "", usual: "", variable: false,
     });
     setError("");
     setNotice("");
@@ -107,6 +109,7 @@ export function Employees() {
       payrollNumber: e?.payroll_number ?? "",
       desired: toHours(e?.desired_weekly_minutes ?? null),
       min: toHours(e?.min_weekly_minutes ?? null),
+      usual: toHours(e?.usual_day_minutes ?? null), variable: !!e?.variable_day,
       max: toHours(e?.max_weekly_minutes ?? null),
     });
     setError("");
@@ -126,6 +129,7 @@ export function Employees() {
       else personId = (must(await supabase.from("persons").insert(personRow).select("id").single()) as { id: string }).id;
 
       const hoursRow = {
+        usual_day_minutes: toMinutes(d.usual), variable_day: d.variable,
         desired_weekly_minutes: toMinutes(d.desired),
         min_weekly_minutes: toMinutes(d.min),
         max_weekly_minutes: toMinutes(d.max),
@@ -421,6 +425,12 @@ function EmployeeForm({
           <span>{t.hoursMin}</span>
           <input id="e-min" inputMode="decimal" value={d.min} onChange={(e) => set({ min: e.target.value })} />
         </label>
+        <label className="field">
+          <span>{lang === "fr" ? "Journée habituelle (heures travaillées)" : "Usual workday (hours worked)"}</span>
+          <input type="number" min="0.01" max="24" step="any" value={d.usual} onChange={e => set({usual:e.target.value})} />
+        </label>
+        <label className="check"><input type="checkbox" checked={d.variable} onChange={e => set({variable:e.target.checked})} />
+          {lang === "fr" ? "Québec — horaire variable ou non continu" : "Quebec — variable or non-continuous hours"}</label>
         <label className="field" htmlFor="e-max">
           <span>{t.hoursMax}</span>
           <input id="e-max" inputMode="decimal" value={d.max} onChange={(e) => set({ max: e.target.value })} />

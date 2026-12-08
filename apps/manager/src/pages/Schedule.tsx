@@ -6,11 +6,11 @@ import {
   localDate,
   localWeekStart,
   type ValidationInput,
-  validateSchedule,
+  validateSchedule, proposeWeek, type Proposal,
   weekdayOf,
   zonedToUtc,
 } from "@clinic-workforce/rules";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import { ImportSchedule } from "./ImportSchedule";
 import { formatDate, hours, type Lang, type Strings, friendly } from "../i18n";
 import { personName, useSession } from "../session";
@@ -95,6 +95,9 @@ export function Schedule() {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [toast, setToast] = useState("");
   const [error, setError] = useState("");
+  const sequence = useRef(0);
+  const [plan,setPlan] = useState<Proposal[] | null>(null);
+  const [saving,setSaving] = useState(false);
   const [loading, setLoading] = useState(false);
 
   const rows: Employment[] = useMemo(
@@ -104,6 +107,8 @@ export function Schedule() {
 
   const load = useCallback(async () => {
     if (!location) return;
+    const token = ++sequence.current;
+    setPlan(null);
     setLoading(true);
     setError("");
     try {
@@ -140,6 +145,7 @@ export function Schedule() {
         supabase.from("staffing_ratio_rules").select("*").eq("location_id", location.id),
         supabase.from("coverage_offers").select("id, shift_id, coverage_invites(status)").eq("location_id", location.id).eq("status", "open"),
       ]);
+      if (token !== sequence.current) return;
       setRatios(must(rat) as StaffingRatioRule[]);
       const offerRows = (must(offerRes) as { id: string; shift_id: string; coverage_invites: { status: string }[] }[]) ?? [];
       setOffers(
@@ -162,9 +168,9 @@ export function Schedule() {
       setCoverage(must(cov) as CoverageRule[]);
       setClaims(must(cl) as ShiftClaim[]);
     } catch (e) {
-      setError(friendly(e, t));
+      if (token === sequence.current) setError(friendly(e, t));
     } finally {
-      setLoading(false);
+      if (token === sequence.current) setLoading(false);
     }
   }, [location, week, tz, rows]);
 
@@ -198,6 +204,9 @@ export function Schedule() {
         personId: e.person_id,
         companyId: e.company_id,
         locationIds: e.employment_locations.map((x) => x.location_id),
+        startDate: e.start_date, endDate: e.end_date,
+        usualDayMinutes: e.usual_day_minutes, variableDay: e.variable_day,
+        preferredLocationIds: e.employment_locations.filter(x=>x.preferred).map(x=>x.location_id),
         desiredWeeklyMinutes: e.desired_weekly_minutes,
         minWeeklyMinutes: e.min_weekly_minutes,
         maxWeeklyMinutes: e.max_weekly_minutes,
@@ -211,7 +220,7 @@ export function Schedule() {
     }
     const changed = weekRow?.status === "published" && weekRow.published_at
       ? shifts.filter((s) => s.location_id === location.id && s.week_start === week && s.updated_at > weekRow.published_at!).map((s) => s.id)
-      : [];
+      : shifts.filter(s=>s.week_start===week && s.location_id===location.id).map(s=>s.id);
     return {
       locations: data.locations.map((l) => ({ id: l.id, companyId: l.company_id, province: l.province, timezone: l.timezone, latitude: l.latitude, longitude: l.longitude })),
       employments: [...employments.values()],
@@ -347,6 +356,23 @@ export function Schedule() {
   const severity = new Map<string, "error" | "warning">();
   for (const i of result?.issues ?? []) for (const id of i.shiftIds) if (i.severity === "error" || !severity.has(id)) severity.set(id, i.severity);
   const dates = [0, 1, 2, 3, 4, 5, 6].map((d) => addDays(week, d));
+
+  const fr = lang === "fr";
+  const isDraft = weekRow?.status==="draft" && weekRow.week_start===week && weekRow.location_id===location.id;
+  const assignments = (plan ?? []).filter(p=>p.employmentId);
+  const reasons = fr ? {role:"Poste à préciser",past:"Quart déjà commencé",unavailable:"Aucune disponibilité admissible",review:"Révision requise",assigned:"Proposé"}
+    : {role:"Choose a role",past:"Already started",unavailable:"No eligible availability",review:"Manual review needed",assigned:"Suggested"};
+  async function applyPlan() {
+    if (!isDraft || !location || !assignments.length || saving || loading) return;
+    setSaving(true);
+    try {
+      const items = assignments.map(a=>({id:a.shiftId,employment:a.employmentId,version:weekShifts.find(s=>s.id===a.shiftId)?.updated_at}));
+      const r=await supabase.rpc("assign_draft",{p_location:location.id,p_week:week,p_items:items});
+      if (r.error || !r.data?.ok) setToast(fr?"Aucun changement. Vérifiez les disponibilités et relancez la proposition.":"No changes saved. Check availability and try again.");
+      else setToast(fr?"Brouillon enregistré. Vérifiez les avertissements avant de publier.":"Draft saved. Review warnings before publishing.");
+      await load();
+    } catch (e) { setError(friendly(e,t)); } finally { setSaving(false); }
+  }
 
   async function ensureWeek() {
     if (weekRow) return;
@@ -562,12 +588,29 @@ export function Schedule() {
           <button type="button" onClick={() => setShowImport(true)}>
             {t.importSchedule}
           </button>
-          <button type="button" className="primary" onClick={publish}>
+          {isDraft && weekShifts.some(s=>!s.employment_id) && <button type="button" disabled={loading || saving || !!error || !baseInput}
+            onClick={()=>baseInput && setPlan(proposeWeek({...baseInput, now:new Date()},location.id,week))}>
+            {fr ? "Proposer les affectations" : "Suggest assignments"}</button>}
+          <button type="button" className="primary" disabled={!!plan || saving || loading || !!error} onClick={publish}>
             {t.publish}
           </button>
         </div>
       </section>
 
+      {plan && isDraft && <section className="card" aria-live="polite">
+        <h3>{fr ? "Affectations proposées" : "Suggested assignments"} · {assignments.length}/{plan.length}</h3>
+        <p>{fr ? "Disponibilités approuvées seulement. Les heures cibles, les déplacements et la clinique préférée guident le choix. Les quarts sans proposition restent ouverts." : "Approved availability only. Target hours, travel and preferred clinic guide the selection. Unmatched shifts stay open."}</p>
+        <ul>{plan.map(item=>{
+          const shift=weekShifts.find(s=>s.id===item.shiftId);
+          if (!shift) return null;
+          const employee=rows.find(e=>e.id===item.employmentId);
+          const job=data.jobRoles.find(j=>j.id===shift.job_role_id);
+          return <li key={item.shiftId}>{localDate(new Date(shift.starts_at),tz)} · {hhmm(shift.starts_at,tz)}–{hhmm(shift.ends_at,tz)} · {fr?job?.name_fr:job?.name_en} · <strong>{employee?personName(data.persons.find(p=>p.id===employee.person_id)):reasons[item.reason]}</strong>
+            {employee && <> · {hours(item.minutes,lang)} h {fr?"cette semaine":"this week"}</>}</li>;
+        })}</ul>
+        <div className="actions"><button type="button" disabled={saving} onClick={()=>setPlan(null)}>{t.cancel}</button>
+        <button type="button" className="primary" disabled={saving || !assignments.length || assignments.length>200} onClick={applyPlan}>{fr?"Enregistrer le brouillon":"Save draft"}</button></div>
+      </section>}
       {error && <p className="error">{error}</p>}
 
       <div className="layout">
@@ -760,16 +803,26 @@ function describe(
       return fr ? `${who} : ${h(d.scheduledMinutes)} h, au-dessus du maximum de ${h(d.maxWeeklyMinutes)} h.` : `${who}: ${h(d.scheduledMinutes)} h, above their ${h(d.maxWeeklyMinutes)} h maximum.`;
     case "below_min_hours":
       return fr ? `${who} : ${h(d.scheduledMinutes)} h, sous le minimum de ${h(d.minWeeklyMinutes)} h.` : `${who}: ${h(d.scheduledMinutes)} h, below their ${h(d.minWeeklyMinutes)} h minimum.`;
+    case "daily_limit_review":
+    case "weekly_limit_review": {
+      const day=issue.code==="daily_limit_review";
+      const action=d.province==="ON" ? (fr?"Vérifier la journée normale et toute entente écrite.":"Check the regular day and any written agreement.") : (fr?"Vérifier le droit de refus et les exceptions.":"Review the right to refuse and any exceptions.");
+      return fr ? `${who} · ${d.province} · ${h(d.minutes)} h sur ${day?"24 h":"la semaine"} (seuil de vérification ${h(d.limit)} h). ${action}` : `${who} · ${d.province} · ${h(d.minutes)} h in ${day?"24 hours":"the week"} (review threshold ${h(d.limit)} h). ${action}`;
+    }
+    case "daily_rest":
+      return fr ? `${who} · Ontario · Vérifier les 11 h consécutives de repos sur 24 h.` : `${who} · Ontario · Check 11 consecutive hours of rest in the 24-hour workday.`;
+    case "between_shifts":
+      return fr ? `${who} · Ontario · Moins de 8 h entre les quarts. Vérifier toute entente.` : `${who} · Ontario · Under 8 h between shifts. Check any agreement.`;
     case "weekly_rest":
       return fr
         ? `${who} : plus long repos ${h(d.longestRestMinutes)} h; ${d.province === "QC" ? "le Québec" : "l'Ontario"} exige ${h(d.requiredMinutes)} h consécutives.`
         : `${who}: longest rest ${h(d.longestRestMinutes)} h; ${d.province === "QC" ? "Quebec" : "Ontario"} requires ${h(d.requiredMinutes)} h in a row.`;
     case "meal_break_missing":
-      return fr ? `${who} (${when}) : un quart de plus de 5 h exige une pause-repas de ${d.requiredMinutes} min.` : `${who} (${when}): a shift over 5 h needs a ${d.requiredMinutes}-minute meal break.`;
+      return fr ? `${who} (${when}) : prévoir au moins ${d.requiredMinutes} min de repas au total et vérifier les périodes de 5 h.` : `${who} (${when}): plan at least ${d.requiredMinutes} minutes of meal breaks and check each five-hour interval.`;
     case "short_notice_refusable":
       return fr
-        ? `${who} (${when}) : modifié moins de 5 jours à l'avance. Au Québec, l'employé peut refuser.`
-        : `${who} (${when}): changed less than 5 days ahead. In Quebec, the employee may refuse.`;
+        ? `${who} (${when}) : préavis de moins de 5 jours. Vérifier le droit de refus et les exceptions au Québec.`
+        : `${who} (${when}): under five days of notice. Check Quebec refusal rights and exceptions.`;
     case "province_rules_missing":
       return fr ? `${loc?.name} : aucune règle définie pour cette province.` : `${loc?.name}: no labour rules for this province yet.`;
     case "time_off":

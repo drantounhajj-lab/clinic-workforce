@@ -96,17 +96,19 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       return;
     }
     setNoAccount(false);
-    const [account, companies, locations, persons, roles, employments, jobRoles, customRoles, customAssignments] = await Promise.all([
+    const [account, companies, locations, persons, roles, employments, identifiers, jobRoles, customRoles, customAssignments] = await Promise.all([
       supabase.from("accounts").select("*").eq("id", me.account_id).single(),
       supabase.from("companies").select("*").order("legal_name"),
       supabase.from("locations").select("*").order("name"),
-      supabase.from("persons").select("*").order("last_name"),
+      supabase.rpc("staff_directory"),
       supabase.from("role_assignments").select("*"),
-      supabase.from("employments").select("*, employment_locations(location_id, preferred)"),
+      supabase.from("employments").select("id,person_id,company_id,job_role_id,start_date,end_date,desired_weekly_minutes,min_weekly_minutes,max_weekly_minutes,usual_day_minutes,variable_day,employment_locations(location_id,preferred)"),
+      supabase.rpc("staff_identifiers"),
       supabase.from("job_roles").select("*").order("name_fr"),
       supabase.from("custom_roles").select("*").order("name"),
       supabase.from("custom_role_assignments").select("*"),
     ]);
+    const numbers = must(identifiers) as Record<string,string>;
     const allRoles = must(roles) as RoleAssignment[];
     setData({
       account: must(account) as Account,
@@ -116,7 +118,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       locations: must(locations) as Location[],
       persons: must(persons) as Person[],
       roles: allRoles,
-      employments: must(employments) as Employment[],
+      employments: (must(employments) as Omit<Employment, "payroll_number">[]).map(e => ({ ...e, payroll_number: numbers[e.id] ?? null })),
       jobRoles: must(jobRoles) as JobRole[],
       customRoles: must(customRoles) as CustomRole[],
       customAssignments: must(customAssignments) as CustomRoleAssignment[],

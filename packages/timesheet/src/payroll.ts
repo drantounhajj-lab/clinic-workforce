@@ -94,8 +94,9 @@ export function buildPayroll(input: PayrollInput): PayrollRow[] {
     const [personId, companyId] = key.split("|");
     const cur = current.find((r) => r.personId === personId && r.companyId === companyId) ?? null;
     const ext = extended.find((r) => r.personId === personId && r.companyId === companyId);
-    const timeOff = input.timeOff ?? [];
-    const leave = cur?.timeOffMinutes ? { ...cur.timeOffMinutes } : leaveMinutesBetween(timeOff, personId, period.start, period.end);
+    const defaultCompany = input.employments.find(e => e.personId === personId)?.companyId;
+    const timeOff = (input.timeOff ?? []).filter(t => t.personId === personId && (t.companyId ?? defaultCompany) === companyId);
+    const leave = { ...cur?.timeOffMinutes };
     const holidays: HolidayLine[] = [];
     for (const h of holidaysIn(companyId)) {
       const week = Math.floor(daysBetween(extStart, h.date) / 7);
@@ -106,7 +107,7 @@ export function buildPayroll(input: PayrollInput): PayrollRow[] {
         base += sum(leaveMinutesBetween(timeOff, personId, ws, addDays(ws, 7)));
       }
       const worked = (cur?.entries ?? []).filter((e) => e.date === h.date).reduce((a, e) => a + e.paidMinutes, 0);
-      holidays.push({ date: h.date, baseMinutes: base, payMinutes: Math.round(base / 20), workedMinutes: worked, absentAround: missedAround(input, personId, empIds(personId, companyId), h.date, ext) });
+      holidays.push({ date: h.date, baseMinutes: base, payMinutes: Math.round(base / 20), workedMinutes: worked, absentAround: missedAround({ ...input, timeOff }, personId, empIds(personId, companyId), h.date, ext) });
     }
     const holidayPay = holidays.reduce((a, h) => a + h.payMinutes, 0);
     const holidayWorked = holidays.reduce((a, h) => a + h.workedMinutes, 0);
@@ -196,9 +197,9 @@ export function payrollCsv(people: ExportPerson[], codes: Partial<Record<PayCode
   const code = (k: PayCodeKey) => (codes[k] ?? "").trim() || DEFAULT_PAY_CODES[k];
   const hours = (minutes: number) => {
     const v = (Math.round((minutes / 60) * 100) / 100).toFixed(2);
-    return s.decimal === "," ? v.replace(".", ",") : v;
+    return cell(s.decimal === "," ? v.replace(".", ",") : v);
   };
-  const cell = (v: string) => (v.includes(sep) || v.includes('"') || v.includes("\n") ? `"${v.replace(/"/g, '""')}"` : v);
+  const cell = (v: string) => (v.includes(sep) || v.includes('"') || /[\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
   const out: string[] = [];
   const sorted = [...people].sort((a, b) => a.name.localeCompare(b.name));
   if (s.layout === "lines") {

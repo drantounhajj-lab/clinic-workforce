@@ -69,6 +69,8 @@ export interface TsShift {
 }
 
 export interface TsTimeOff {
+  /** Employer charged by the leave ledger. */
+  companyId?: string;
   personId: string;
   type: string;
   startDate: string;
@@ -134,6 +136,7 @@ export interface TimesheetInput {
   now: Date;
   /** A work period longer than this is flagged (default 16 h). */
   maxEntryMinutes?: number;
+  recordedBreaksOnly?: boolean;
 }
 
 /** Build one row per person and employer with work in the period (or paid time off). */
@@ -156,7 +159,8 @@ export function buildTimesheets(input: TimesheetInput): TimesheetRow[] {
   for (const s of input.shifts) {
     const e = s.employmentId ? emp.get(s.employmentId) : undefined;
     if (!e) continue;
-    shiftsByPerson.set(e.personId, [...(shiftsByPerson.get(e.personId) ?? []), s]);
+    const shiftKey = e.personId + "|" + e.companyId;
+    shiftsByPerson.set(shiftKey, [...(shiftsByPerson.get(shiftKey) ?? []), s]);
   }
 
   const rows = new Map<string, TimesheetRow>();
@@ -246,7 +250,7 @@ export function buildTimesheets(input: TimesheetInput): TimesheetRow[] {
         // Deduct the unpaid break of the shift this work overlaps the most (once per shift)
         let best: TsShift | null = null;
         let bestOverlap = 0;
-        for (const s of shiftsByPerson.get(personId) ?? []) {
+        for (const s of shiftsByPerson.get(key) ?? []) {
           const overlap = Math.min(s.endsAt.getTime(), e.outAt.getTime()) - Math.max(s.startsAt.getTime(), e.inAt.getTime());
           if (overlap > bestOverlap) {
             best = s;
@@ -261,9 +265,9 @@ export function buildTimesheets(input: TimesheetInput): TimesheetRow[] {
           e.breakSource = "punched";
           if (best) usedBreaks.add(best.id);
         } else if (best && !usedBreaks.has(best.id) && best.unpaidBreakMinutes > 0 && e.minutes > best.unpaidBreakMinutes) {
-          e.breakMinutes = best.unpaidBreakMinutes;
-          e.breakSource = "scheduled";
-          // Lunch not punched: the planned one is deducted
+          e.breakMinutes = input.recordedBreaksOnly ? 0 : best.unpaidBreakMinutes;
+          e.breakSource = input.recordedBreaksOnly ? null : "scheduled";
+          // A planned lunch is not evidence of an actual break.
           e.notes.push("planned_break");
           usedBreaks.add(best.id);
         }
@@ -285,7 +289,7 @@ export function buildTimesheets(input: TimesheetInput): TimesheetRow[] {
     const total = daysBetween(t.startDate, t.endDate) + 1;
     const minutes = Math.round((t.paidHours * 60 * inPeriod) / total);
     const companies = [...new Set(input.employments.filter((e) => e.personId === t.personId).map((e) => e.companyId))];
-    const withWork = companies.find((c) => rows.has(`${t.personId}|${c}`)) ?? companies[0];
+    const withWork = t.companyId ?? companies[0];
     if (!withWork) continue;
     const r = rowFor(t.personId, withWork);
     r.timeOffMinutes[t.type] = (r.timeOffMinutes[t.type] ?? 0) + minutes;

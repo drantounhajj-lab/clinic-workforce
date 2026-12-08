@@ -83,7 +83,8 @@
           "mode": "production"
         }
       ],
-      "expo-localization"
+      "expo-localization",
+      "expo-secure-store"
     ],
     "scheme": "clinicworkforce",
     "owner": "edelics-team",

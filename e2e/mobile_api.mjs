@@ -54,9 +54,11 @@ await check("set_my_locale", sb.rpc("set_my_locale", { p_locale: "fr-CA" }));
 await check("register_push_token", sb.rpc("register_push_token", { p_token: "ExponentPushToken[marie1234567890]", p_platform: "ios" }));
 await check("punch_with_location (far away, refused expected)", sb.rpc("punch_with_location", { p_location_id: locIds[0], p_latitude: 45.0, p_longitude: -75.0, p_accuracy_m: 10, p_wifi_bssid: null, p_mocked: false }), false);
 await check("punch_with_location (at clinic)", sb.rpc("punch_with_location", { p_location_id: locIds[0], p_latitude: 45.4765, p_longitude: -75.7013, p_accuracy_m: 10, p_wifi_bssid: null, p_mocked: false }));
-await check("request_time_off partial (old app versions)", sb.rpc("request_time_off", { p_type: "personal", p_start: "2026-12-10", p_end: "2026-12-10", p_start_time: "09:00", p_end_time: "11:00", p_note: null }));
+// Keep leave fixtures away from the browser suite's next-week absences.
+const fixtureDay = days => new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+await check("request_time_off partial (old app versions)", sb.rpc("request_time_off", { p_type: "personal", p_start: fixtureDay(63), p_end: fixtureDay(63), p_start_time: "09:00", p_end_time: "11:00", p_note: null }));
 const leaveTypes = await check("leave types", sb.from("leave_types").select("id, name_fr, name_en, category").eq("active", true).order("sort"));
-await check("request_leave with private reason", sb.rpc("request_leave", { p_leave_type_id: leaveTypes[0].id, p_start: "2026-12-14", p_end: "2026-12-18", p_start_time: null, p_end_time: null, p_reason: "Voyage" }));
+await check("request_leave with private reason", sb.rpc("request_leave", { p_leave_type_id: leaveTypes[0].id, p_start: fixtureDay(70), p_end: fixtureDay(74), p_start_time: null, p_end_time: null, p_reason: "Voyage" }));
 await check("my reasons", sb.from("time_off_reasons").select("request_id, reason"));
 await check("one-off unavailable range", sb.from("availability_exceptions").insert({ person_id: me.id, date: "2026-12-21", end_date: "2026-12-23", kind: "unavailable" }));
 await check("one-off extra availability", sb.from("availability_exceptions").insert({ person_id: me.id, date: "2026-12-26", start_time: "09:00", end_time: "13:00", kind: "available" }));
@@ -155,7 +157,7 @@ if (help?.id) await check("comment_help_request", sb.rpc("comment_help_request",
 const events = await check("my_events", sb.rpc("my_events"));
 if (events?.length) await check("respond_event", sb.rpc("respond_event", { p_id: events[0].id, p_response: "yes" }));
 const lt = (await sb.from("leave_types").select("id, category").eq("active", true)).data?.find((x) => x.category === "personal");
-await check("request_leave (several days, with times)", sb.rpc("request_leave", { p_leave_type_id: lt.id, p_start: "2027-06-07", p_end: "2027-06-09", p_start_time: "13:00", p_end_time: "12:00", p_reason: null }), false);
+await check("request_leave (several days, with times)", sb.rpc("request_leave", { p_leave_type_id: lt.id, p_start: fixtureDay(84), p_end: fixtureDay(86), p_start_time: "13:00", p_end_time: "12:00", p_reason: null }), false);
 const dm = await check("start_direct_chat (Julie)", sb.rpc("start_direct_chat", { p_person_id: (await sb.from("persons").select("id").eq("first_name", "Julie").single()).data.id }));
 if (dm?.id) {
   const path = `${me.account_id}/chat/${dm.id}/${Date.now()}-photo.jpg`;
@@ -191,3 +193,4 @@ await check("punch_with_qr (Marie)", sb.rpc("punch_with_qr", { p_location_id: lo
 
 console.log(`\n${problems.length} problem(s)`);
 for (const p of problems) console.log("  -", p);
+if (problems.length) process.exitCode = 1;

@@ -1,6 +1,6 @@
 import { useFocusEffect } from "expo-router";
 import NetInfo, { NetInfoStateType } from "@react-native-community/netinfo";
-import { enqueuePunch, flushQueue, isNetworkError, onQueueChange, type PunchKind, type QueuedPunch, readQueue } from "../punchQueue";
+import { enqueuePunch, flushQueue, hasLegacyPunches, isNetworkError, onQueueChange, type PunchKind, type QueuedPunch, readQueue } from "../punchQueue";
 import { parseQrPayload } from "@clinic-workforce/timeclock";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import * as Haptics from "expo-haptics";
@@ -20,7 +20,9 @@ import { colors, space } from "../theme";
 NetInfo.configure({ shouldFetchWiFiSSID: true });
 
 export default function ClockScreen() {
-  const { t, lang, me, employments } = useSession();
+  const { t, lang, me, employments, session } = useSession();
+  const user = session?.user.id ?? "";
+  const [legacy, setLegacy] = useState(false);
   const clinics = useMyClinics();
   const [clinicId, setClinicId] = useState<string | null>(null);
   const clinic = clinics.find((c) => c.id === clinicId) ?? clinics[0];
@@ -63,25 +65,39 @@ export default function ClockScreen() {
 
   // Punches kept on the phone while offline: shown, and sent as soon as the connection returns.
   const flush = useCallback(async () => {
-    const r = await flushQueue();
+    if (!user) return false;
+    const r = await flushQueue(user).catch(() => null);
+    if (!r) {
+      setOutcome({ ok: false, title: t.queueError, lines: [] });
+      return false;
+    }
     if (r.sent || r.refused.length) {
       const lines = r.refused.map((x) => `${t.punchKinds[x.punch.kind]} ${fmtTime(x.punch.occurredAt)} · ${x.punch.locationName} : ${reasonText(t, x.reason, {})}`);
       setOutcome({ ok: r.refused.length === 0, title: t.queuedSent(r.sent), lines });
       load();
     }
-  }, [load, t]);
+    return r.remaining === 0;
+  }, [load, t, user]);
   useEffect(() => {
-    readQueue().then(setQueued);
-    const offQueue = onQueueChange(() => readQueue().then(setQueued));
+    let active = true;
+    setQueued([]);
+    const refresh = () => {
+      readQueue(user).then(items => { if (active) setQueued(items); })
+        .catch(() => { if (active) setOutcome({ ok: false, title: t.queueError, lines: [] }); });
+    };
+    hasLegacyPunches().then(value => { if (active) setLegacy(value); }).catch(() => { if (active) setLegacy(true); });
+    refresh();
+    const offQueue = onQueueChange(refresh);
     const offNet = NetInfo.addEventListener((s) => {
       if (s.isConnected) flush();
     });
     flush();
     return () => {
+      active = false;
       offQueue();
       offNet();
     };
-  }, [flush]);
+  }, [flush, user, t]);
 
   // Where I stand, counting punches still waiting on the phone.
   const lastKind: string | undefined = queued.length ? queued[queued.length - 1].kind : punches[0]?.kind;
@@ -139,7 +155,7 @@ export default function ClockScreen() {
         return;
       }
       const saveForLater = async () => {
-        await enqueuePunch({
+        const saved = await enqueuePunch(user, {
           locationId: clinic.id,
           locationName: clinic.name,
           kind: chosen,
@@ -149,7 +165,8 @@ export default function ClockScreen() {
           longitude: position.coords.longitude,
           accuracy: position.coords.accuracy ?? null,
           wifiBssid: wifi?.bssid ?? null,
-        });
+        }).then(() => true, () => false);
+        if (!saved) return setOutcome({ ok: false, title: t.queueError, lines: [] });
         setAction(null);
         setOutcome({ ok: true, title: t.queuedSaved, lines: [] });
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => undefined);
@@ -158,7 +175,7 @@ export default function ClockScreen() {
         await saveForLater();
         return;
       }
-      await flush(); // anything still waiting goes first
+      if (!(await flush())) return await saveForLater();
       const { data, error } = await supabase.rpc("punch_with_location", {
         p_location_id: clinic.id,
         p_latitude: position.coords.latitude,
@@ -210,13 +227,14 @@ export default function ClockScreen() {
     setBusy(true);
     const net = await NetInfo.fetch();
     const keep = async () => {
-      await enqueuePunch({ locationId: target.id, locationName: target.name, kind: chosen, occurredAt: new Date().toISOString(), method: "qr", code: payload.code });
+      const saved = await enqueuePunch(user, { locationId: target.id, locationName: target.name, kind: chosen, occurredAt: new Date().toISOString(), method: "qr", code: payload.code }).then(() => true, () => false);
       setBusy(false);
+      if (!saved) return setOutcome({ ok: false, title: t.queueError, lines: [] });
       setAction(null);
       setOutcome({ ok: true, title: t.queuedSaved, lines: [] });
     };
     if (net.isConnected === false) return keep();
-    await flush();
+    if (!(await flush())) return keep();
     const { data, error } = await supabase.rpc("punch_with_qr", { p_location_id: payload.locationId, p_code: payload.code, p_kind: chosen });
     if (error && isNetworkError(error.message)) return keep();
     setBusy(false);
@@ -237,6 +255,7 @@ export default function ClockScreen() {
         </Card>
       )}
 
+      {legacy && <Card><Text style={styles.body}>{t.legacyQueue}</Text></Card>}
       <Card style={styles.shiftCard}>
         <Label>{shiftStarted ? t.currentShift : t.nextShift}</Label>
         {nextShift ? (
@@ -265,6 +284,9 @@ export default function ClockScreen() {
         {options.length > 1 && (
           <Segmented options={options.map((k) => ({ value: k, label: t.punchKinds[k] }))} value={chosen} onChange={(v) => setAction(v as PunchKind)} />
         )}
+        <Muted small>{lang === "fr"
+          ? "En choisissant le pointage par localisation, vous activez la vérification de votre position et du Wi-Fi à cet instant. Ces données sont envoyées à votre employeur pour vérifier votre présence et conservées sur le téléphone en cas de panne réseau jusqu’à la transmission. Vous pouvez utiliser le code QR de la clinique."
+          : "Choosing location punch activates a location and Wi-Fi check at that moment. These details go to your employer to verify attendance. Offline punches are stored on this phone until sent. You can use the clinic QR code instead."}</Muted>
         <Button big variant={clockedIn ? "dark" : "primary"} title={busy ? t.checking : t.byLocation} busy={busy} onPress={punchByLocation} />
         <Button title={t.byQr} onPress={startScan} />
         {outcome && <Result ok={outcome.ok} title={outcome.title} lines={outcome.lines} />}

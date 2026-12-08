@@ -1,7 +1,8 @@
+import { payrollPages } from "../payrollPages";
 import { useEscape } from "../useEscape";
-import { addDays, zonedToUtc } from "@clinic-workforce/rules";
-import { buildPayroll, type Holiday, type PayrollRow, payrollCsv, recentPayPeriods, type TimesheetRow, toHours } from "@clinic-workforce/timesheet";
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { addDays, localDate, zonedToUtc } from "@clinic-workforce/rules";
+import { buildTimesheets, type PayrollRow, payrollCsv, recentPayPeriods, type TimesheetRow, toHours } from "@clinic-workforce/timesheet";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { downloadBlob, exportTimesheetWorkbook } from "../excel";
 import { formatDate, friendly } from "../i18n";
 import { personName, useSession } from "../session";
@@ -22,14 +23,14 @@ export function Timesheets() {
   const [companyId, setCompanyId] = useState<string>(companies[0]?.id ?? ALL);
   const ref = companies.find((c) => c.id === companyId) ?? companies[0];
   const periods = useMemo(
-    () => (ref ? recentPayPeriods(ref.pay_period_anchor, ref.pay_frequency, new Date().toISOString().slice(0, 10), 10) : []),
+    () => (ref ? recentPayPeriods(ref.pay_period_anchor, ref.pay_frequency, localDate(new Date(), payrollLocations.find(l => l.company_id === ref.id)?.timezone ?? "America/Toronto"), 10) : []),
     [ref],
   );
   const [periodStart, setPeriodStart] = useState<string>("");
   const period = periods.find((p) => p.start === periodStart) ?? periods[1] ?? periods[0];
   const [punches, setPunches] = useState<Punch[]>([]);
   const [shifts, setShifts] = useState<Shift[]>([]);
-  const [timeOff, setTimeOff] = useState<TimeOffRequest[]>([]);
+  const [timeOff, setTimeOff] = useState<(TimeOffRequest & { employer?: string })[]>([]);
   const [approvals, setApprovals] = useState<TimesheetApproval[]>([]);
   const [pendingCorrections, setPendingCorrections] = useState(0);
   const [open, setOpen] = useState<string | null>(null);
@@ -43,53 +44,75 @@ export function Timesheets() {
   const scopeLocations = payrollLocations.filter((l) => scopeCompanies.some((c) => c.id === l.company_id));
   const tz = scopeLocations[0]?.timezone ?? "America/Toronto";
 
+  const request = useRef(0);
+  const [loaded, setLoaded] = useState("");
+  const scopeKey = JSON.stringify([companyId, period?.start, period?.end, scopeLocations.map(l => l.id).sort()]);
+  const ready = loaded === scopeKey;
   const load = useCallback(async () => {
+    const sequence = ++request.current;
+    setLoaded("");
+    setLock(null);
     if (!period || scopeLocations.length === 0) return;
     setError("");
     try {
       const locIds = scopeLocations.map((l) => l.id);
-      // 5 weeks before the period too: holiday pay looks at the 4 weeks before the holiday's week
-      const from = zonedToUtc(addDays(period.start, -36), "00:00", tz).toISOString();
+      // Include adjacent days for overnight pairing.
+      const from = zonedToUtc(addDays(period.start, -1), "00:00", tz).toISOString();
       const to = zonedToUtc(addDays(period.end, 1), "00:00", tz).toISOString();
-      const [p, s, a, c, h, k] = await Promise.all([
-        supabase.from("punches").select("*").in("location_id", locIds).gte("occurred_at", from).lt("occurred_at", to).order("occurred_at").limit(20000),
-        supabase.from("shifts").select("*").in("location_id", locIds).gte("starts_at", from).lt("starts_at", to).limit(20000),
+      const [pun, scheduled, a, c, h, k] = await Promise.all([
+        payrollPages<Punch>((start, end) => supabase.from("punches").select("id,person_id,employment_id,location_id,kind,method,occurred_at,distance_m,flags", { count: "exact" }).in("location_id", locIds).gte("occurred_at", from).lt("occurred_at", to).order("occurred_at").order("id").range(start, end), pt.incomplete),
+        payrollPages<Shift>((start, end) => supabase.from("shifts").select("*", { count: "exact" }).in("location_id", locIds).gte("starts_at", from).lt("starts_at", to).order("starts_at").order("id").range(start, end), pt.incomplete),
         supabase.from("timesheet_approvals").select("*").eq("period_start", period.start).in("company_id", scopeCompanies.map((x) => x.id)),
         supabase.from("punch_corrections").select("id", { count: "exact", head: true }).in("location_id", locIds).eq("status", "pending"),
         supabase.from("holidays").select("*").gte("date", period.start).lt("date", period.end),
         supabase.from("pay_period_locks").select("*").eq("period_start", period.start).in("company_id", scopeCompanies.map((x) => x.id)).is("unlocked_at", null),
       ]);
-      const pun = must(p) as Punch[];
-      setPunches(pun);
-      setShifts(must(s) as Shift[]);
-      setApprovals(must(a) as TimesheetApproval[]);
-      setPendingCorrections(c.count ?? 0);
-      setHolidays((h.data as HolidayRow[]) ?? []);
-      setLock(((k.data as PayPeriodLock[]) ?? [])[0] ?? null);
+      if (c.error || c.count === null) throw new Error(pt.incomplete);
+      const approved = must(a) as TimesheetApproval[];
+      const stats = must(h) as HolidayRow[];
+      const locks = must(k) as PayPeriodLock[];
+      let leave: (TimeOffRequest & { employer?: string })[] = [];
       const people = [...new Set([...pun.map((x) => x.person_id), ...(data?.employments ?? []).filter((e) => scopeCompanies.some((co) => co.id === e.company_id)).map((e) => e.person_id)])];
       if (people.length) {
         const off = await supabase
           .from("time_off_requests")
-          .select("*")
+          .select("*,leave_ledger(company_id)", { count: "exact" })
           .in("person_id", people)
           .eq("status", "approved")
           .lte("start_date", addDays(period.end, -1))
-          .gte("end_date", addDays(period.start, -36));
-        setTimeOff(must(off) as TimeOffRequest[]);
-      } else setTimeOff([]);
+          .gte("end_date", addDays(period.start, -1));
+        const list = must(off) as (TimeOffRequest & { leave_ledger: {company_id:string} | null })[];
+        if (off.count !== list.length) throw new Error(pt.incomplete);
+        leave = list.map(o => {
+          const employer = o.leave_ledger?.company_id;
+          const employers = new Set(data?.employments.filter(e => e.person_id === o.person_id).map(e => e.company_id));
+          if (o.paid_hours && !employer && (o.type !== "other" || employers.size !== 1)) throw new Error(pt.unassigned);
+          return { ...o, employer };
+        });
+      }
+      if (sequence !== request.current) return;
+      setPunches(pun);
+      setShifts(scheduled);
+      setApprovals(approved);
+      setPendingCorrections(c.count);
+      setHolidays(stats);
+      setLock(locks[0] ?? null);
+      setTimeOff(leave);
+      setLoaded(scopeKey);
     } catch (e) {
-      setError(friendly(e, t));
+      if (sequence === request.current) setError(e instanceof Error && [pt.incomplete, pt.unassigned].includes(e.message) ? e.message : friendly(e, t));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [period?.start, companyId, data]);
+  }, [scopeKey, data]);
 
   useEffect(() => {
     load();
   }, [load]);
 
   const rows: PayrollRow[] = useMemo(() => {
-    if (!data || !period) return [];
-    return buildPayroll({
+    if (!ready || !data || !period) return [];
+    return buildTimesheets({
+      recordedBreaksOnly: true,
       period,
       timezone: tz,
       locations: data.locations.map((l) => ({ id: l.id, companyId: l.company_id, province: l.province, timezone: l.timezone })),
@@ -112,12 +135,15 @@ export function Timesheets() {
         endsAt: new Date(s.ends_at),
         unpaidBreakMinutes: s.unpaid_break_minutes,
       })),
-      timeOff: timeOff.map((o) => ({ personId: o.person_id, type: o.type, startDate: o.start_date, endDate: o.end_date, paidHours: o.paid_hours })),
-      holidays: holidays.map((h): Holiday => ({ date: h.date, province: h.province, nameFr: h.name_fr, nameEn: h.name_en })),
+      timeOff: timeOff.map((o) => ({ companyId: o.employer, personId: o.person_id, type: o.type, startDate: o.start_date, endDate: o.end_date, paidHours: o.paid_hours })),
+
       now: new Date(),
-    }).filter((r) => scopeCompanies.some((c) => c.id === r.companyId));
+    }).filter((r) => scopeCompanies.some((c) => c.id === r.companyId)).map(r => ({
+      ...r, timesheet: r, leaveMinutes: r.timeOffMinutes, holidays: [],
+      holidayWorkedMinutes: 0, holidayPayMinutes: 0, accrualBaseMinutes: 0,
+    }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, period?.start, punches, shifts, timeOff, holidays, companyId]);
+  }, [ready, data, period?.start, punches, shifts, timeOff, holidays, companyId]);
 
   if (!data) return null;
   if (companies.length === 0 || !period) return <p className="card">{t.noClinics}</p>;
@@ -165,14 +191,16 @@ export function Timesheets() {
     }
   }
 
+  const needsReview = (r: PayrollRow) => tsOf(r).entries.some(e =>
+    e.issue !== null || e.notes.some(note => ["planned_break","auto_out","auto_lunch_end","auto_break_end"].includes(note)));
   async function approveAll() {
-    for (const r of rows.filter((x) => approvalState(x) !== "approved" && tsOf(x).issues.length === 0)) await approve(r, true);
+    for (const r of rows.filter((x) => approvalState(x) !== "approved" && !needsReview(x))) await approve(r, true);
     setNotice(t.saved);
   }
 
   async function exportExcel() {
     const unapproved = rows.filter((r) => approvalState(r) !== "approved").length;
-    const problems = rows.filter((r) => tsOf(r).issues.length > 0).length;
+    const problems = rows.filter(needsReview).length;
     if ((unapproved || problems || pendingCorrections) && !window.confirm(t.exportWarning(unapproved, problems, pendingCorrections))) return;
     setBusy(true);
     try {
@@ -201,17 +229,19 @@ export function Timesheets() {
   }
 
   const single = companyId !== ALL ? companies.find((c) => c.id === companyId) : companies.length === 1 ? companies[0] : undefined;
-  const periodOver = addDays(period.end, 0) <= new Date().toLocaleDateString("en-CA");
+  const periodOver = period.end <= localDate(new Date(), tz);
 
   function payrollFile() {
-    if (!single) return setError(pt.pickCompany);
+    if (!single || !ready) return setError(pt.pickCompany);
+    const problems = rows.filter(needsReview).length;
+    if ((toApprove || problems || pendingCorrections) && !window.confirm(t.exportWarning(toApprove, problems, pendingCorrections))) return;
     const csv = payrollCsv(
       rows.filter((r) => r.companyId === single.id).map((r) => ({ payrollNumber: payrollNumber(r), name: personName(data!.persons.find((x) => x.id === r.personId)), row: r })),
       single.pay_codes ?? {},
       single.payroll_export ?? {},
     );
     const scope = single.legal_name.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "");
-    downloadBlob(new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }), `paie-${scope}-${period!.start}_${lastDay}.csv`);
+    downloadBlob(new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }), `heures-${scope}-${period!.start}_${lastDay}.csv`);
   }
 
   async function lockPeriod() {
@@ -225,10 +255,7 @@ export function Timesheets() {
         person_id: r.personId,
         regular_minutes: r.regularMinutes,
         overtime_minutes: r.overtimeMinutes,
-        holiday_pay_minutes: r.holidayPayMinutes,
-        holiday_worked_minutes: r.holidayWorkedMinutes,
         leave_minutes: r.leaveMinutes,
-        accrual_base_minutes: r.accrualBaseMinutes,
       })),
     });
     if (err) setError(friendly(err, t));
@@ -333,14 +360,14 @@ export function Timesheets() {
           <button type="button" onClick={approveAll}>
             {t.approveAllClean}
           </button>
-          <button type="button" onClick={exportExcel} disabled={busy}>
+          <button type="button" onClick={exportExcel} disabled={busy || !ready}>
             {busy ? t.loading : t.exportExcel}
           </button>
-          <button type="button" className="primary" onClick={payrollFile} disabled={!single} title={single ? undefined : pt.pickCompany}>
+          <button type="button" className="primary" onClick={payrollFile} disabled={!single || !ready || rows.length === 0} title={single ? undefined : pt.pickCompany}>
             {pt.payrollFile}
           </button>
           {single && !lock && managesCompany(single.id) && periodOver && (
-            <button type="button" onClick={lockPeriod} disabled={toApprove > 0} title={toApprove > 0 ? pt.needApproval(toApprove) : undefined}>
+            <button type="button" onClick={lockPeriod} disabled={!ready || !rows.length || toApprove > 0} title={toApprove > 0 ? pt.needApproval(toApprove) : undefined}>
               🔒 {pt.lock}
             </button>
           )}
@@ -356,10 +383,12 @@ export function Timesheets() {
           )}
         </p>
       )}
+      <p className="notice">{lang === "fr" ? "Heures seulement. Les seuils sont indicatifs. Vérifiez les pauses et les pointages automatiques. Le fournisseur de paie calcule les montants et les droits." : "Hours only. Thresholds are estimates. Review breaks and automatic punches. Your payroll provider calculates pay and entitlements."}</p>
       {holidayNames.length > 0 && <p className="notice">{pt.holidaysInPeriod(holidayNames.join(", "))}</p>}
       {absent.length > 0 && <p className="notice warn-text">{pt.absentAround(absent.join(", "))}</p>}
 
       {(error || notice) && <p className={error ? "error" : "notice"}>{error || notice}</p>}
+      {rows.some(needsReview) && <p className="notice warn-text">{lang === "fr" ? "À vérifier individuellement avant approbation" : "Review individually before approval"} — {rows.filter(needsReview).map(r=>personName(data.persons.find(p=>p.id===r.personId))).join(", ")}</p>}
       {pendingCorrections > 0 && (
         <p className="notice">
           {t.pendingCorrectionsBanner(pendingCorrections)} <a href="#requests">{t.nav.requests}</a>

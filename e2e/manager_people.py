@@ -1,4 +1,5 @@
 """Positions and roles, employees (incl. the owner's own row), credentials."""
+import datetime as dt
 from playwright.sync_api import sync_playwright
 from helpers import APP, OUT, Watch, login, sql
 
@@ -103,7 +104,7 @@ with sync_playwright() as p:
     page.get_by_role("row", name="Marie").get_by_role("button", name="Modifier").click()
     page.wait_for_timeout(600)
     page.fill("#cr-name", "RCR")
-    page.fill("#cr-exp", "2026-12-10")
+    page.fill("#cr-exp", (dt.date.today() + dt.timedelta(days=90)).isoformat())
     page.get_by_role("button", name="Ajouter", exact=True).click()
     page.wait_for_timeout(800)
     page.screenshot(path=f"{OUT}/08-credentials.png", full_page=True)

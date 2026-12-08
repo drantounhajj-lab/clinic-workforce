@@ -35,6 +35,11 @@ export interface LocationInput {
 }
 
 export interface EmploymentInput {
+  startDate?: string;
+  endDate?: string | null;
+  usualDayMinutes?: number | null;
+  variableDay?: boolean;
+  preferredLocationIds?: string[];
   id: string;
   personId: string;
   companyId: string;
@@ -156,6 +161,7 @@ export interface ValidationInput {
   combineRelatedCompanyHours?: boolean;
   /** Shifts being added or changed now (for the Quebec 5-day notice warning). */
   changedShiftIds?: string[];
+  requireDeclaredAvailability?: boolean;
   /** Weeks to report on ("YYYY-MM-DD" Mondays). Default: every week that has a shift. */
   weeks?: string[];
   now: Date;
@@ -171,6 +177,10 @@ export type IssueCode =
   | "overtime"
   | "above_max_hours"
   | "below_min_hours"
+  | "daily_limit_review"
+  | "weekly_limit_review"
+  | "daily_rest"
+  | "between_shifts"
   | "weekly_rest"
   | "meal_break_missing"
   | "short_notice_refusable"
@@ -378,21 +388,24 @@ export function validateSchedule(input: ValidationInput): ValidationResult {
     // 5. Meal break
     if (rules) {
       const workedMinutes = (s.endsAt.getTime() - s.startsAt.getTime()) / MINUTE;
-      if (workedMinutes > rules.mealBreakAfterMinutes && s.unpaidBreakMinutes < rules.mealBreakMinutes) {
+      // Minimum break budget. Actual timing must be verified against recorded interruptions.
+      const meals = Math.max(0, Math.ceil((workedMinutes - s.unpaidBreakMinutes) / rules.mealBreakAfterMinutes) - 1);
+      const requiredMinutes = meals * rules.mealBreakMinutes;
+      if (s.unpaidBreakMinutes < requiredMinutes) {
         issues.push({
           code: "meal_break_missing",
           severity: "warning",
           shiftIds: [s.id],
           personId: e.personId,
           employmentId: e.id,
-          details: { requiredMinutes: rules.mealBreakMinutes, province: l.province },
+          details: { requiredMinutes, province: l.province },
         });
       }
 
       // 6. Quebec: employee may refuse a shift announced less than 5 days ahead
       if (rules.scheduleNoticeDays !== undefined && input.changedShiftIds?.includes(s.id)) {
         const noticeMs = s.startsAt.getTime() - input.now.getTime();
-        if (noticeMs < rules.scheduleNoticeDays * DAY) {
+        if (noticeMs >= 0 && shiftDate < addDays(localDate(input.now, l.timezone), rules.scheduleNoticeDays)) {
           issues.push({
             code: "short_notice_refusable",
             severity: "warning",
@@ -418,12 +431,60 @@ export function validateSchedule(input: ValidationInput): ValidationResult {
 
   for (const [key, list] of groupBy(assigned, groupKey)) {
     const personId = emp(list[0].employmentId).personId;
+    // Ontario days start with the first work in the cycle, then the next work after 24 h.
+    // Quebec reviews each shift-start window. These are prompts for review, never automatic legal conclusions.
+    const ordered = [...list].sort((a,b) => +a.startsAt - +b.startsAt);
+    // A split in the schedule is not a meal period when the next block starts immediately.
+    let uninterrupted: typeof ordered = [];
+    for (const part of ordered) {
+      const previous=uninterrupted.at(-1);
+      if (!previous || +part.startsAt - +previous.endsAt >= 30*MINUTE || part.unpaidBreakMinutes>=30) uninterrupted=[];
+      if (part.unpaidBreakMinutes>=30) continue;
+      uninterrupted.push(part);
+      if (uninterrupted.length>1 && uninterrupted.some(inReportedWeeks)
+          && sum(uninterrupted.map(paidMinutes))>300 && sum(uninterrupted.map(x=>x.unpaidBreakMinutes))<30)
+        issues.push({code:"meal_break_missing",severity:"warning",personId,shiftIds:uninterrupted.map(x=>x.id),
+          details:{requiredMinutes:30,province:loc(part.locationId).province}});
+    }
+    let nextDay = -Infinity;
+    for (let i=0; i<ordered.length; i++) {
+      const current = ordered[i];
+      const province = loc(current.locationId).province;
+      const contract = emp(current.employmentId);
+      const prev = ordered[i-1];
+      if (province === "ON" && prev && (inReportedWeeks(prev) || inReportedWeeks(current))) {
+        const gap = (+current.startsAt - +prev.endsAt)/MINUTE;
+        if (gap >= 0 && gap < 480 && paidMinutes(prev)+paidMinutes(current)>780)
+          issues.push({code:"between_shifts",severity:"warning",personId,shiftIds:[prev.id,current.id],details:{province,gap}});
+      }
+      if (province !== "ON" && province !== "QC") continue;
+      const start = province === "ON" ? Math.max(nextDay,+current.startsAt) : +current.startsAt;
+      if (start >= +current.endsAt) continue;
+      const end = start+DAY;
+      if (province === "ON") nextDay=end;
+      const day = ordered.filter(x=> +x.startsAt<end && +x.endsAt>start);
+      if (!day.some(inReportedWeeks)) continue;
+      const shiftIds = day.map(x=>x.id);
+      const intervals: Interval[] = day.map(x=>[Math.max(start,+x.startsAt),Math.min(end,+x.endsAt)]);
+      const minutes = sum(day.map((x,j)=>Math.min(paidMinutes(x),(intervals[j][1]-intervals[j][0])/MINUTE)));
+      const limit = province === "ON" ? Math.max(480,contract.usualDayMinutes ?? 480)
+        : contract.variableDay ? 720 : Math.min(840,(contract.usualDayMinutes ?? 720)+120);
+      if (minutes>limit) issues.push({code:"daily_limit_review",severity:"warning",personId,shiftIds,
+        details:{province,minutes,limit,unknown:!contract.usualDayMinutes && !contract.variableDay}});
+      if (province==="ON" && longestRestTouching(intervals,start,end)<11*HOUR)
+        issues.push({code:"daily_rest",severity:"warning",personId,shiftIds,details:{province}});
+    }
     for (const [week, weekShifts] of groupBy(list, weekOf)) {
       if (!weeks.has(week)) continue;
       const total = sum(weekShifts.map(paidMinutes));
       const provinces = unique(weekShifts.map((s) => loc(s.locationId).province));
       const known = provinces.map((p) => [p, PROVINCE_RULES[p]] as const).filter(([, r]) => r !== undefined);
       if (known.length > 0) {
+        for (const [province] of known) {
+          const limit = (province === "QC" ? 50 : 48)*60;
+          if (total > limit) issues.push({code:"weekly_limit_review",severity:"warning",personId,week,
+            shiftIds:weekShifts.map(s=>s.id),details:{province,minutes:total,limit}});
+        }
         const threshold = Math.min(...known.map(([, r]) => r!.overtimeWeeklyMinutes));
         if (total > threshold) {
           issues.push({
@@ -690,7 +751,7 @@ function isWithinAvailability(s: ShiftInput, personId: string, timezone: string,
     if (todays.some((r) => r.kind === "unavailable" && atClinic(r.locationIds) && overlaps([parseTime(r.start), parseTime(r.end)]))) return false;
     // No weekly availability in effect: anything not excluded is fine.
     const availablePattern = rulesNow.filter((r) => (r.kind ?? "available") === "available");
-    if (availablePattern.length === 0) continue;
+    if (availablePattern.length === 0 && !input.requireDeclaredAvailability) continue;
     const windows: Interval[] = [
       ...todays.filter((r) => (r.kind ?? "available") === "available" && atClinic(r.locationIds)).map((r): Interval => [parseTime(r.start), parseTime(r.end)]),
       ...today.filter((x) => x.kind === "available").map(window),
