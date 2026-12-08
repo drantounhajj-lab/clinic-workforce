@@ -1,7 +1,7 @@
 import { payrollPages } from "../payrollPages";
 import { useEscape } from "../useEscape";
 import { addDays, localDate, zonedToUtc } from "@clinic-workforce/rules";
-import { buildTimesheets, type PayrollRow, payrollCsv, recentPayPeriods, type TimesheetRow, toHours } from "@clinic-workforce/timesheet";
+import { buildPayroll, type Holiday, type PayrollRow, payrollCsv, recentPayPeriods, type TimesheetRow, toHours } from "@clinic-workforce/timesheet";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { downloadBlob, exportTimesheetWorkbook } from "../excel";
 import { formatDate, friendly } from "../i18n";
@@ -48,6 +48,14 @@ export function Timesheets() {
   const [loaded, setLoaded] = useState("");
   const scopeKey = JSON.stringify([companyId, period?.start, period?.end, scopeLocations.map(l => l.id).sort()]);
   const ready = loaded === scopeKey;
+  // Same rule as app.leave_company: a current employment first, then the earliest.
+  const leaveCompany = (personId: string) => {
+    const today = localDate(new Date(), tz);
+    const current = (e: { end_date: string | null }) => Number(!e.end_date || e.end_date >= today);
+    return (data?.employments ?? [])
+      .filter((e) => e.person_id === personId)
+      .sort((a, b) => current(b) - current(a) || a.start_date.localeCompare(b.start_date))[0]?.company_id;
+  };
   const load = useCallback(async () => {
     const sequence = ++request.current;
     setLoaded("");
@@ -56,8 +64,8 @@ export function Timesheets() {
     setError("");
     try {
       const locIds = scopeLocations.map((l) => l.id);
-      // Include adjacent days for overnight pairing.
-      const from = zonedToUtc(addDays(period.start, -1), "00:00", tz).toISOString();
+      // 5 weeks before the period too: holiday pay looks at the 4 weeks before the holiday's week
+      const from = zonedToUtc(addDays(period.start, -36), "00:00", tz).toISOString();
       const to = zonedToUtc(addDays(period.end, 1), "00:00", tz).toISOString();
       const [pun, scheduled, a, c, h, k] = await Promise.all([
         payrollPages<Punch>((start, end) => supabase.from("punches").select("id,person_id,employment_id,location_id,kind,method,occurred_at,distance_m,flags", { count: "exact" }).in("location_id", locIds).gte("occurred_at", from).lt("occurred_at", to).order("occurred_at").order("id").range(start, end), pt.incomplete),
@@ -80,15 +88,14 @@ export function Timesheets() {
           .in("person_id", people)
           .eq("status", "approved")
           .lte("start_date", addDays(period.end, -1))
-          .gte("end_date", addDays(period.start, -1));
+          .gte("end_date", addDays(period.start, -36));
         const list = must(off) as (TimeOffRequest & { leave_ledger: {company_id:string} | null })[];
         if (off.count !== list.length) throw new Error(pt.incomplete);
-        leave = list.map(o => {
-          const employer = o.leave_ledger?.company_id;
-          const employers = new Set(data?.employments.filter(e => e.person_id === o.person_id).map(e => e.company_id));
-          if (o.paid_hours && !employer && (o.type !== "other" || employers.size !== 1)) throw new Error(pt.unassigned);
-          return { ...o, employer };
-        });
+        // Paid vacation, sick and personal leave is charged to one employer in the leave ledger.
+        // A ledger line we can't see belongs to an employer outside this view: leave it out here.
+        leave = list
+          .filter((o) => !(o.paid_hours && !o.leave_ledger && ["vacation", "sick", "personal"].includes(o.type)))
+          .map((o) => ({ ...o, employer: o.leave_ledger?.company_id ?? leaveCompany(o.person_id) }));
       }
       if (sequence !== request.current) return;
       setPunches(pun);
@@ -100,7 +107,7 @@ export function Timesheets() {
       setTimeOff(leave);
       setLoaded(scopeKey);
     } catch (e) {
-      if (sequence === request.current) setError(e instanceof Error && [pt.incomplete, pt.unassigned].includes(e.message) ? e.message : friendly(e, t));
+      if (sequence === request.current) setError(e instanceof Error && e.message === pt.incomplete ? e.message : friendly(e, t));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scopeKey, data]);
@@ -111,8 +118,7 @@ export function Timesheets() {
 
   const rows: PayrollRow[] = useMemo(() => {
     if (!ready || !data || !period) return [];
-    return buildTimesheets({
-      recordedBreaksOnly: true,
+    return buildPayroll({
       period,
       timezone: tz,
       locations: data.locations.map((l) => ({ id: l.id, companyId: l.company_id, province: l.province, timezone: l.timezone })),
@@ -136,12 +142,9 @@ export function Timesheets() {
         unpaidBreakMinutes: s.unpaid_break_minutes,
       })),
       timeOff: timeOff.map((o) => ({ companyId: o.employer, personId: o.person_id, type: o.type, startDate: o.start_date, endDate: o.end_date, paidHours: o.paid_hours })),
-
+      holidays: holidays.map((h): Holiday => ({ date: h.date, province: h.province, nameFr: h.name_fr, nameEn: h.name_en })),
       now: new Date(),
-    }).filter((r) => scopeCompanies.some((c) => c.id === r.companyId)).map(r => ({
-      ...r, timesheet: r, leaveMinutes: r.timeOffMinutes, holidays: [],
-      holidayWorkedMinutes: 0, holidayPayMinutes: 0, accrualBaseMinutes: 0,
-    }));
+    }).filter((r) => scopeCompanies.some((c) => c.id === r.companyId));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, data, period?.start, punches, shifts, timeOff, holidays, companyId]);
 
@@ -241,7 +244,7 @@ export function Timesheets() {
       single.payroll_export ?? {},
     );
     const scope = single.legal_name.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "");
-    downloadBlob(new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }), `heures-${scope}-${period!.start}_${lastDay}.csv`);
+    downloadBlob(new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }), `paie-${scope}-${period!.start}_${lastDay}.csv`);
   }
 
   async function lockPeriod() {
@@ -255,7 +258,10 @@ export function Timesheets() {
         person_id: r.personId,
         regular_minutes: r.regularMinutes,
         overtime_minutes: r.overtimeMinutes,
+        holiday_pay_minutes: r.holidayPayMinutes,
+        holiday_worked_minutes: r.holidayWorkedMinutes,
         leave_minutes: r.leaveMinutes,
+        accrual_base_minutes: r.accrualBaseMinutes,
       })),
     });
     if (err) setError(friendly(err, t));
@@ -383,7 +389,6 @@ export function Timesheets() {
           )}
         </p>
       )}
-      <p className="notice">{lang === "fr" ? "Heures seulement. Les seuils sont indicatifs. Vérifiez les pauses et les pointages automatiques. Le fournisseur de paie calcule les montants et les droits." : "Hours only. Thresholds are estimates. Review breaks and automatic punches. Your payroll provider calculates pay and entitlements."}</p>
       {holidayNames.length > 0 && <p className="notice">{pt.holidaysInPeriod(holidayNames.join(", "))}</p>}
       {absent.length > 0 && <p className="notice warn-text">{pt.absentAround(absent.join(", "))}</p>}
 

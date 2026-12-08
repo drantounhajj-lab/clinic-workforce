@@ -74,7 +74,7 @@ const L = {
     } as Record<string, string>,
     notApproved: "Feuille non approuvée",
     corrections: (n: number) => `${n} demande(s) de correction de pointage en attente`,
-    hoursNote: "Heures en décimales (7,50 = 7 h 30). Seules les pauses enregistrées sont déduites. Vérifier les pointages automatiques.",
+    hoursNote: "Heures en décimales (7,50 = 7 h 30). Pause non payée déduite selon l'horaire.",
   },
   en: {
     summary: "Summary",
@@ -125,7 +125,7 @@ const L = {
     } as Record<string, string>,
     notApproved: "Timesheet not approved",
     corrections: (n: number) => `${n} punch correction request(s) pending`,
-    hoursNote: "Hours in decimals (7.50 = 7 h 30). Only recorded breaks deducted. Check automated entries.",
+    hoursNote: "Hours in decimals (7.50 = 7 h 30). Unpaid break deducted from the schedule.",
   },
 };
 

@@ -158,7 +158,10 @@ const events = await check("my_events", sb.rpc("my_events"));
 if (events?.length) await check("respond_event", sb.rpc("respond_event", { p_id: events[0].id, p_response: "yes" }));
 const lt = (await sb.from("leave_types").select("id, category").eq("active", true)).data?.find((x) => x.category === "personal");
 await check("request_leave (several days, with times)", sb.rpc("request_leave", { p_leave_type_id: lt.id, p_start: fixtureDay(84), p_end: fixtureDay(86), p_start_time: "13:00", p_end_time: "12:00", p_reason: null }), false);
-const dm = await check("start_direct_chat (Julie)", sb.rpc("start_direct_chat", { p_person_id: (await sb.from("persons").select("id").eq("first_name", "Julie").single()).data.id }));
+// Colleagues' person rows are private: their names come from the chat directory.
+const julieId = (await sb.rpc("chat_directory")).data?.find((c) => c.name.startsWith("Julie"))?.id;
+const dm = await check("start_direct_chat (Julie)", sb.rpc("start_direct_chat", { p_person_id: julieId }));
+await check("colleague contact details stay private", sb.from("persons").select("email, phone").eq("id", julieId).then((r) => (r.data?.length ? { data: null, error: { message: "Julie's contact details are readable" } } : r)));
 if (dm?.id) {
   const path = `${me.account_id}/chat/${dm.id}/${Date.now()}-photo.jpg`;
   const up = await sb.storage.from("workforce").upload(path, new Uint8Array([255, 216, 255, 224]), { contentType: "image/jpeg" });

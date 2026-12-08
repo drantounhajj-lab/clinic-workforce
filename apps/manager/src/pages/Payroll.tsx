@@ -96,14 +96,14 @@ export function Balances({ companyId }: { companyId: string }) {
               <th className="num">{p.vacation}</th>
               <th className="num">{p.sick}</th>
               <th className="num">{p.personal}</th>
-
+              <th className="num">{p.rate}</th>
               <th />
             </tr>
           </thead>
           <tbody>
             {people.length === 0 && (
               <tr>
-                <td colSpan={5} className="muted">
+                <td colSpan={6} className="muted">
                   {p.noPeople}
                 </td>
               </tr>
@@ -114,7 +114,7 @@ export function Balances({ companyId }: { companyId: string }) {
                 <td className={`num mono ${x.vacation < 0 ? "warn-text" : ""}`}>{fmtH(x.vacation)}</td>
                 <td className={`num mono ${x.sick < 0 ? "warn-text" : ""}`}>{fmtH(x.sick)}</td>
                 <td className="num mono">{fmtH(x.personal)}</td>
-
+                <td className="num mono">{x.vacation_pct} %</td>
                 <td>
                   <button type="button" className="link" onClick={() => openPerson(x)}>
                     {p.adjust}
@@ -384,7 +384,7 @@ export function PayrollSettings({ companyId }: { companyId: string }) {
       <fieldset disabled={!editable} className="stack">
         <strong className="small">{p.payCodes}</strong>
         <div className="grid2">
-          {PAY_CODE_KEYS.filter(k=>!k.startsWith("holiday_")).map((k) => (
+          {PAY_CODE_KEYS.map((k) => (
             <label key={k} className="field" htmlFor={`pc-${companyId}-${k}`}>
               <span>{p.codeNames[k]}</span>
               <input id={`pc-${companyId}-${k}`} value={codes[k] ?? ""} placeholder={DEFAULT_PAY_CODES[k]} maxLength={20} onChange={(e) => setCodes({ ...codes, [k]: e.target.value })} />
@@ -419,6 +419,10 @@ export function PayrollSettings({ companyId }: { companyId: string }) {
           </label>
         </div>
         <div className="row wrap">
+          <label className="field" htmlFor={`vp-${companyId}`}>
+            <span>{p.vacationPct}</span>
+            <input id={`vp-${companyId}`} inputMode="decimal" value={policy.vacation_pct} onChange={(e) => setPolicy({ ...policy, vacation_pct: e.target.value })} />
+          </label>
           <label className="field" htmlFor={`sd-${companyId}`}>
             <span>{p.sickDays}</span>
             <input id={`sd-${companyId}`} inputMode="decimal" value={policy.sick_days_per_year} onChange={(e) => setPolicy({ ...policy, sick_days_per_year: e.target.value })} />

@@ -27,6 +27,8 @@ python3 manager_setup.py && python3 manager_people.py && python3 manager_schedul
   && python3 manager_misc.py && python3 manager_phase2.py && python3 manager_nov28.py && python3 manager_chat.py && python3 manager_hr.py && python3 manager_hr2.py && python3 manager_dec8.py && node mobile_api.mjs
 ```
 
+`manager_drafts.py` creates its own account: run it alone on a fresh backend (restart `stack.mjs` first).
+
 The schedule scripts move their dates to the real next week, so they run on any day.
 Each script prints what it checked and any browser errors, failed requests or crashes.
 Screenshots go to `e2e/out/`.

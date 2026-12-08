@@ -1,4 +1,4 @@
-"""Fresh local stack only. Verify review, cancel, apply and privacy through the API."""
+"""Fresh local stack only. Suggested assignments (preview, cancel, save as draft), contact privacy, payroll file and lock."""
 from helpers import session, rpc, rest, sql, login, wk, APP
 from playwright.sync_api import sync_playwright
 import os
@@ -48,7 +48,7 @@ with sync_playwright() as pw:
         page.get_by_text("Brouillon enregistré.",exact=False).wait_for()
         assert owner()==emp and sql("select status from public.schedule_weeks where id=$1",[week])[0]["status"]=="draft"
         print("PASS approved assignment remains a draft")
-        # A closed period with one actual eight-hour day, paid externally.
+        # A closed period with one eight-hour day.
         period=sql("select (date '2026-01-04'+14*floor((current_date-date '2026-01-04')/14.0)::int-14)::text start")[0]["start"]
         for kind,hour in [("in","08:00"),("out","16:00")]:
             insert("punches","person_id,employment_id,location_id,kind,occurred_at,method",[person,emp,loc,kind,period+" "+hour+" America/Toronto","manual"])
@@ -59,13 +59,13 @@ with sync_playwright() as pw:
         page.get_by_role("button",name="Approuver toutes celles sans problème").click()
         page.get_by_text("Approuvé ✓",exact=True).first.wait_for()
         with page.expect_download() as download:
-            page.get_by_role("button",name="Heures (CSV)").click()
+            page.get_by_role("button",name="Fichier de paie (CSV)").click()
         csv=download.value.path().read_text(encoding="utf-8-sig")
-        assert "Alex Test" in csv and "8.00" in csv and "STAT" not in csv,csv
+        assert "Alex Test" in csv and "8.00" in csv,csv
         page.get_by_role("button",name="Verrouiller la période").click()
         page.get_by_text("Verrouillée par",exact=False).wait_for()
-        assert not sql("select id from public.leave_ledger where source='accrual'")
-        print("PASS hours CSV and locked timesheet with zero new vacation accruals")
+        assert len(sql("select id from public.leave_ledger where source='accrual' and person_id=$1",[person]))==1
+        print("PASS payroll file and locked period with vacation accrued")
         assert not errors,errors
     except Exception:
         print(page.inner_text("body")[:1600],errors)

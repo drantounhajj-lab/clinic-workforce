@@ -28,7 +28,7 @@ end $$;
 create function public.staff_directory() returns jsonb language sql stable security definer set search_path='' as $$
  select coalesce(jsonb_agg(jsonb_build_object(
    'id',p.id,'account_id',p.account_id,'first_name',p.first_name,'last_name',p.last_name,
-   'user_id',case when p.id=app.my_person_id() or app.is_owner() then p.user_id end,
+   'user_id',case when p.id=app.my_person_id() or app.is_owner() or a.allowed then p.user_id end,
    'phone',case when a.allowed then p.phone end,'email',case when a.allowed then p.email end,
    'preferred_locale',case when a.allowed then p.preferred_locale end)
    order by p.last_name,p.first_name,p.id),'[]'::jsonb)

@@ -2241,9 +2241,9 @@ describe("Dec 8: payroll — holidays, balances, locked periods", () => {
     expect(await db.admin("select 1 from public.leave_ledger where person_id = $1 and kind = 'sick'", [ids.luc])).toHaveLength(0);
   });
 
-  it("locking a pay period: everyone approved, no vacation accrual, punches and approvals frozen; unlocking needs a reason", async () => {
+  it("locking a pay period: everyone approved, totals checked, vacation accrued, punches and approvals frozen; unlocking needs a reason", async () => {
     const start = await lastPeriod();
-    const rows = JSON.stringify([{ person_id: ids.marie, regular_minutes: 4800, overtime_minutes: 0 }]);
+    const rows = JSON.stringify([{ person_id: ids.marie, regular_minutes: 4800, overtime_minutes: 0, accrual_base_minutes: 4800 }]);
     expect(await db.rpc(julie, "lock_pay_period", [ids.coQc, start, rows])).toMatchObject({ ok: false, reason: "not_allowed" });
     expect(await db.rpc(tony, "lock_pay_period", [ids.coQc, start, rows])).toMatchObject({ ok: false, reason: "not_approved" });
     const end = (await db.admin<{ e: string }>("select ($1::date + 14)::text as e", [start]))[0].e;
@@ -2254,11 +2254,15 @@ describe("Dec 8: payroll — holidays, balances, locked periods", () => {
     for (const bad of [[approved, approved], [{...approved, regular_minutes: 4900}], [{...approved, accrual_base_minutes: 50000}]]) {
       expect(await db.rpc(tony, "lock_pay_period", [ids.coQc, start, JSON.stringify(bad)])).toMatchObject({ok:false,reason:"invalid"});
     }
+    // an approved person left out of the rows blocks the lock
+    await db.admin("insert into public.timesheet_approvals (account_id, company_id, person_id, period_start, period_end, regular_minutes, overtime_minutes) select account_id, $1, $2, $3, $4, 60, 0 from public.persons where id = $2", [ids.coQc, ids.julie, start, end]);
+    expect(await db.rpc(tony, "lock_pay_period", [ids.coQc, start, rows])).toMatchObject({ ok: false, reason: "invalid" });
+    await db.admin("delete from public.timesheet_approvals where person_id = $1 and period_start = $2", [ids.julie, start]);
     const lock = await db.rpc<{ ok: boolean; lock_id: string }>(tony, "lock_pay_period", [ids.coQc, start, rows]);
     expect(lock.ok).toBe(true);
     expect(await db.rpc(tony, "lock_pay_period", [ids.coQc, start, rows])).toMatchObject({ ok: false, reason: "already_locked" });
     const accrual = await db.admin<{ hours: string }>("select hours::text from public.leave_ledger where lock_id = $1", [lock.lock_id]);
-    expect(accrual).toEqual([]);
+    expect(accrual).toEqual([{ hours: "3.20" }]); // 80 h × 4 %
 
     const inPeriod = `${start} 10:00:00-05`;
     await expect(db.admin("insert into public.punches (account_id, person_id, employment_id, location_id, kind, method, occurred_at) select account_id, $1, $2, $3, 'in', 'manual', $4 from public.persons where id = $1", [ids.marie, ids.empMarie, ids.gat, inPeriod])).rejects.toThrow(/period_locked/);

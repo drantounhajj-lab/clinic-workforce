@@ -164,6 +164,13 @@ export function issueMessage(issue: Issue, ctx: IssueContext, lang: Lang): strin
         return `${who} : ${hr(d.scheduledMinutes)} h planifiées, au-dessus de son maximum de ${hr(d.maxWeeklyMinutes)} h.`;
       case "below_min_hours":
         return `${who} : ${hr(d.scheduledMinutes)} h planifiées, sous son minimum de ${hr(d.minWeeklyMinutes)} h.`;
+      case "daily_limit_review":
+      case "weekly_limit_review":
+        return `${who} : ${hr(d.minutes)} h ${issue.code === "daily_limit_review" ? "sur 24 h" : "dans la semaine"} (seuil de vérification ${hr(d.limit)} h).`;
+      case "daily_rest":
+        return `${who} : vérifier les 11 h consécutives de repos sur 24 h (Ontario).`;
+      case "between_shifts":
+        return `${who} : moins de 8 h entre deux quarts (Ontario).`;
       case "weekly_rest":
         return `${who} : le plus long repos cette semaine est de ${hr(d.longestRestMinutes)} h; ${d.province === "QC" ? "le Québec" : "l'Ontario"} exige ${hr(d.requiredMinutes)} h consécutives.`;
       case "meal_break_missing":
@@ -201,6 +208,13 @@ export function issueMessage(issue: Issue, ctx: IssueContext, lang: Lang): strin
       return `${who}: ${hr(d.scheduledMinutes)} h scheduled, above their maximum of ${hr(d.maxWeeklyMinutes)} h.`;
     case "below_min_hours":
       return `${who}: ${hr(d.scheduledMinutes)} h scheduled, below their minimum of ${hr(d.minWeeklyMinutes)} h.`;
+    case "daily_limit_review":
+    case "weekly_limit_review":
+      return `${who}: ${hr(d.minutes)} h ${issue.code === "daily_limit_review" ? "in 24 hours" : "in the week"} (review threshold ${hr(d.limit)} h).`;
+    case "daily_rest":
+      return `${who}: check the 11 consecutive hours of rest in the 24-hour day (Ontario).`;
+    case "between_shifts":
+      return `${who}: under 8 h between shifts (Ontario).`;
     case "weekly_rest":
       return `${who}: longest rest this week is ${hr(d.longestRestMinutes)} h; ${d.province === "QC" ? "Quebec" : "Ontario"} requires ${hr(d.requiredMinutes)} h in a row.`;
     case "meal_break_missing":

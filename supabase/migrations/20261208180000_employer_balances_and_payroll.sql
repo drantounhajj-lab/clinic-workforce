@@ -146,6 +146,11 @@ begin
     end if;
   end loop;
   if jsonb_array_length(v_missing) > 0 then return jsonb_build_object('ok', false, 'reason', 'not_approved', 'people', v_missing); end if;
+  -- Every approval of the period must be in the rows: nobody is left out of the lock.
+  if exists (select 1 from public.timesheet_approvals a where a.company_id = p_company_id and a.period_start = p_period_start
+             and not exists (select 1 from jsonb_array_elements(p_rows) x where (x->>'person_id')::uuid = a.person_id)) then
+    return jsonb_build_object('ok', false, 'reason', 'invalid');
+  end if;
 
   insert into public.pay_period_locks (account_id, company_id, period_start, period_end, rows, locked_by)
   values (v_c.account_id, p_company_id, p_period_start, v_end, p_rows, app.my_person_id())
@@ -161,5 +166,7 @@ begin
     end if;
   end loop;
   return jsonb_build_object('ok', true, 'lock_id', v_lock);
+exception when unique_violation then
+  return jsonb_build_object('ok', false, 'reason', 'already_locked');
 end
 $$;

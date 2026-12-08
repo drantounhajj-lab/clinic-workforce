@@ -33,7 +33,7 @@ Cette politique s'applique à tous les employés de ${company} en Ontario, confo
 ${company} surveille électroniquement ses employés, de la façon décrite ci-dessous.
 
 3. Comment et dans quelles circonstances
-- Application de pointage (Clinic Workforce) : quand vous pointez votre arrivée, votre départ ou une pause avec votre téléphone, l'application enregistre l'heure et vérifie votre position (GPS et réseau Wi-Fi de la clinique) à ce moment seulement, pour confirmer que vous êtes à la clinique. Votre position n'est pas suivie entre les pointages.
+- Application de pointage (Clinic Workforce) : quand vous pointez votre arrivée, votre départ ou une pause avec votre téléphone, l'application enregistre l'heure et vérifie votre position (GPS et réseau Wi-Fi de la clinique) à ce moment seulement, pour confirmer que vous êtes à la clinique. Seuls le résultat et la distance calculée sont conservés, pas les coordonnées GPS. Votre position n'est pas suivie entre les pointages. Vous pouvez aussi pointer avec le code QR de la clinique.
 - iPad de la clinique : un pointage avec votre NIP personnel enregistre l'heure et l'iPad utilisé.
 - Pointages automatiques : si vous oubliez de pointer votre départ ou votre retour de pause, l'application les enregistre à la fin de votre quart ou de votre pause prévue.
 - Application : l'application enregistre quand vous ouvrez ou signez un document (avec l'appareil utilisé), lisez une annonce, répondez à un formulaire, un sondage ou un quiz, et vos réponses aux listes de vérification (avec l'heure).
@@ -76,7 +76,7 @@ This policy applies to all employees of ${company} in Ontario, as required by Pa
 ${company} electronically monitors its employees, as described below.
 
 3. How and in what circumstances
-- Time clock app (Clinic Workforce): when you punch in, out or for a break with your phone, the app records the time and checks your location (GPS and the clinic's Wi-Fi network) at that moment only, to confirm you are at the clinic. Your location is not tracked between punches.
+- Time clock app (Clinic Workforce): when you punch in, out or for a break with your phone, the app records the time and checks your location (GPS and the clinic's Wi-Fi network) at that moment only, to confirm you are at the clinic. Only the result and the calculated distance are kept, not the GPS coordinates. Your location is not tracked between punches. You can also punch with the clinic's QR code.
 - Clinic iPad: a punch with your personal PIN records the time and the iPad used.
 - Automatic punches: if you forget to punch out or back from a break, the app records them at the end of your shift or of your planned break.
 - App: the app records when you open or sign a document (with the device used), read an announcement, answer a form, survey or quiz, and your checklist answers (with the time).
