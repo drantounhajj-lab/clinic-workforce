@@ -41,7 +41,7 @@ export default function ScheduleScreen() {
         locIds.length ? supabase.from("schedule_weeks").select("location_id, week_start").eq("status", "published").in("location_id", locIds) : none,
         supabase.from("shift_claims").select("shift_id, status"),
         supabase.rpc("my_offers"),
-        supabase.from("time_off_requests").select("start_date, end_date, start_time").eq("status", "approved").gte("end_date", new Date().toISOString().slice(0, 10)),
+        supabase.from("time_off_requests").select("start_date, end_date, start_time").eq("status", "approved").gte("end_date", new Date().toLocaleDateString("en-CA")),
       ]);
       // Full days off: open shifts on those days aren't offered (the server refuses them too).
       const daysOff = ((leave.data as { start_date: string; end_date: string; start_time: string | null }[]) ?? []).filter((x) => !x.start_time);

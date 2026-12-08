@@ -252,7 +252,7 @@ export function Requests({ onChange }: { onChange?: () => void }) {
     ]
       .filter(Boolean)
       .join(" · ");
-  const today = new Date().toISOString().slice(0, 10);
+  const today = new Date().toLocaleDateString("en-CA");
   const currentRules = (personId: string) =>
     availability.filter((a) => a.person_id === personId && a.status === "approved" && (!a.effective_to || a.effective_to >= today));
   const time = (iso: string, locId: string) =>

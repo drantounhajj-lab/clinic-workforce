@@ -2116,10 +2116,10 @@ describe("Dec 8: automatic punch-out at the end of the shift, forgotten lunch", 
   beforeAll(async () => {
     const people = await db.as<{ id: string; email: string }>(
       tony,
-      "insert into public.persons (first_name, last_name, email) values ('Amy', 'Auto', 'amy.auto@example.com'), ('Ben', 'Lunch', 'ben.auto@example.com'), ('Cal', 'Soon', 'cal.auto@example.com'), ('Dan', 'Break', 'dan.auto@example.com'), ('Eve', 'Off', 'eve.auto@example.com') returning id, email",
+      "insert into public.persons (first_name, last_name, email) values ('Amy', 'Auto', 'amy.auto@example.com'), ('Ben', 'Lunch', 'ben.auto@example.com'), ('Cal', 'Soon', 'cal.auto@example.com'), ('Dan', 'Break', 'dan.auto@example.com'), ('Eve', 'Off', 'eve.auto@example.com'), ('Fay', 'Far', 'fay.auto@example.com'), ('Gus', 'Offline', 'gus.auto@example.com') returning id, email",
     );
     for (const x of people) p[x.email.split(".")[0]] = x.id;
-    for (const who of ["amy", "ben", "cal", "dan", "eve"]) {
+    for (const who of ["amy", "ben", "cal", "dan", "eve", "fay", "gus"]) {
       const [e] = await db.as<{ id: string }>(tony, "insert into public.employments (person_id, company_id, start_date) values ($1, $2, current_date - 5) returning id", [p[who], ids.coQc]);
       await db.as(tony, "insert into public.employment_locations (employment_id, location_id) values ($1, $2)", [e.id, ids.gat]);
       emp[who] = e.id;
@@ -2171,6 +2171,34 @@ describe("Dec 8: automatic punch-out at the end of the shift, forgotten lunch", 
     expect((await db.rpc<{ auto_out_at: string | null }>(u.amy, "my_punch_state")).auto_out_at).toBeNull();
     // Off without an automatic punch-out: punching out is still refused
     expect(await db.rpc(u.cal, "punch_with_location", [ids.gat, NEAR.lat, NEAR.lon, 10, null, false, false, null, "break_end"])).toMatchObject({ accepted: false, reason: "not_on_break" });
+  });
+
+  it("a refused punch-out (too far, wrong QR code) leaves the automatic punch-out in place", async () => {
+    await addShift("fay", -400, -130);
+    await addPunch("fay", "in", -400);
+    await db.admin("select app.check_attendance()");
+    expect((await punchesOf("fay")).map((x) => x.kind)).toEqual(["in", "out"]);
+    expect(await db.rpc(u.fay, "punch_with_location", [ids.gat, FAR.lat, FAR.lon, 10, null, false, false, null, "out"])).toMatchObject({ accepted: false, reason: "outside_geofence" });
+    expect(await db.rpc(u.fay, "punch_with_qr", [ids.gat, "AAAAAA", false, null, "out"])).toMatchObject({ accepted: false, reason: "invalid_qr" });
+    const fay = await punchesOf("fay");
+    expect(fay.map((x) => [x.kind, x.method])).toEqual([["in", "phone_geofence"], ["out", "auto"]]);
+    expect(await db.admin("select 1 from public.punch_history where person_id = $1", [p.fay])).toEqual([]);
+    expect(await db.admin("select app.punch_state($1) s", [p.fay])).toEqual([{ s: "off" }]);
+  });
+
+  it("a punch-out made offline before the automatic one, sent later, replaces it", async () => {
+    await addShift("gus", -400, -130);
+    await addPunch("gus", "in", -400);
+    await db.admin("select app.check_attendance()");
+    expect((await punchesOf("gus")).map((x) => x.kind)).toEqual(["in", "out"]);
+    const [{ at }] = await db.admin<{ at: string }>("select (now() - interval '200 minutes')::text as at");
+    const r = await db.rpc<{ accepted: boolean; kind: string }>(u.gus, "punch_with_location", [ids.gat, NEAR.lat, NEAR.lon, 10, null, false, true, at, "out"]);
+    expect(r).toMatchObject({ accepted: true, kind: "out" });
+    const gus = await punchesOf("gus");
+    expect(gus.map((x) => [x.kind, x.method])).toEqual([["in", "phone_geofence"], ["out", "phone_geofence"]]);
+    expect(gus[1].flags).toEqual(expect.arrayContaining(["offline", "after_auto_out"]));
+    expect(Date.parse(gus[1].occurred_at)).toBe(Date.parse(at));
+    expect(await db.admin("select action from public.punch_history where person_id = $1", [p.gus])).toEqual([{ action: "delete" }]);
   });
 
   it("punching out during a lunch that ran long ends the lunch at its planned length; the setting can be turned off", async () => {

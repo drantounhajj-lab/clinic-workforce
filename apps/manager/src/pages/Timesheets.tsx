@@ -170,7 +170,7 @@ export function Timesheets() {
   const label = (p: { start: string; end: string }) =>
     `${formatDate(p.start, lang, { month: "short", day: "numeric" })} – ${formatDate(addDays(p.end, -1), lang, { month: "short", day: "numeric", year: "numeric" })}`;
 
-  async function approve(r: PayrollRow, on: boolean) {
+  async function approve(r: PayrollRow, on: boolean, reload = true) {
     setError("");
     try {
       const existing = approvalOf(r);
@@ -188,17 +188,27 @@ export function Timesheets() {
           }),
         );
       }
-      await load();
+      if (reload) await load();
+      return "";
     } catch (e) {
-      setError(friendly(e, t));
+      const message = friendly(e, t);
+      setError(message);
+      return message;
     }
   }
 
   const needsReview = (r: PayrollRow) => tsOf(r).entries.some(e =>
     e.issue !== null || e.notes.some(note => ["planned_break","auto_out","auto_lunch_end","auto_break_end"].includes(note)));
   async function approveAll() {
-    for (const r of rows.filter((x) => approvalState(x) !== "approved" && !needsReview(x))) await approve(r, true);
-    setNotice(t.saved);
+    // One reload at the end, not one per person; stop at the first error
+    let failed = "";
+    for (const r of rows.filter((x) => approvalState(x) !== "approved" && !needsReview(x))) {
+      failed = await approve(r, true, false);
+      if (failed) break;
+    }
+    await load();
+    if (failed) setError(failed);
+    else setNotice(t.saved);
   }
 
   async function exportExcel() {

@@ -1345,7 +1345,7 @@ function Training() {
                 <tbody>
                   {who.map((a) => {
                     const pr = progress.find((x) => x.course_id === c.id && x.person_id === a.person_id);
-                    const late = !pr?.passed_at && a.due_date && a.due_date < new Date().toISOString().slice(0, 10);
+                    const late = !pr?.passed_at && a.due_date && a.due_date < new Date().toLocaleDateString("en-CA");
                     return (
                       <tr key={a.person_id} className={late ? "warn-row" : ""}>
                         <td>{personName(data.persons.find((p) => p.id === a.person_id))}</td>

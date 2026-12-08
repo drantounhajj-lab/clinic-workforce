@@ -3,8 +3,8 @@ import { formatDate, friendly } from "../i18n";
 import { personName, useSession } from "../session";
 import { type Credential, must, supabase } from "../supabase";
 
-const soon = (date: string | null, days: number) => !!date && date <= new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
-const past = (date: string | null) => !!date && date < new Date().toISOString().slice(0, 10);
+const soon = (date: string | null, days: number) => !!date && date <= new Date(Date.now() + days * 86_400_000).toLocaleDateString("en-CA");
+const past = (date: string | null) => !!date && date < new Date().toLocaleDateString("en-CA");
 
 /** Licences and certifications of one person, with expiry. */
 export function CredentialsPanel({ personId }: { personId: string }) {
@@ -112,7 +112,7 @@ export function ExpiringCredentials() {
   const { t, lang, data } = useSession();
   const [list, setList] = useState<Credential[]>([]);
   useEffect(() => {
-    const until = new Date(Date.now() + 60 * 86_400_000).toISOString().slice(0, 10);
+    const until = new Date(Date.now() + 60 * 86_400_000).toLocaleDateString("en-CA");
     supabase
       .from("credentials")
       .select("*")
