@@ -29,6 +29,21 @@ python3 manager_setup.py && python3 manager_people.py && python3 manager_schedul
 
 `manager_drafts.py` creates its own account: run it alone on a fresh backend (restart `stack.mjs` first).
 
+`phone_day.py` drives the phone and iPad screens (a web build of the phone app) and then the manager page,
+also on a fresh backend. Build and serve the phone first:
+
+```sh
+cd apps/mobile
+E2E_SHIMS=1 EXPO_PUBLIC_SUPABASE_URL=http://localhost:54321 EXPO_PUBLIC_SUPABASE_KEY=local-anon \
+  npx expo export -p web --output-dir /tmp/phone-web
+npx serve -s /tmp/phone-web -l 8081      # any static server with a single-page fallback
+cd ../../e2e && python3 phone_day.py
+```
+
+`E2E_SHIMS=1` swaps the phone's secure storage for a browser stand-in (`e2e/shims/`): the real module has
+no web version. Store builds never set it. The QR check uses Chrome's test camera with a code reader that
+returns the clinic's current code; reading the picture itself is the camera module's job on the phone.
+
 The schedule scripts move their dates to the real next week, so they run on any day.
 Each script prints what it checked and any browser errors, failed requests or crashes.
 Screenshots go to `e2e/out/`.

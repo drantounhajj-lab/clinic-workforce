@@ -298,7 +298,8 @@ with sync_playwright() as p:
     ok("assigned and notified", sql("select count(*)::int n from app.notifications where data->>'course_id' = $1", [course["id"]])[0]["n"] == 1)
     mc = rpc(tok["Marie"], "my_courses", {})[1]
     ok("Marie's quiz has no answers in it", mc and "answer" not in mc[0]["quiz"][0])
-    rpc(tok["Marie"], "complete_lesson", {"p_course_id": course["id"], "p_lesson_id": course["lessons"][0]["id"]})
+    done = rpc(tok["Marie"], "complete_lesson", {"p_course_id": course["id"], "p_lesson_id": course["lessons"][0]["id"]})
+    ok("lesson marked done", done == (200, {"ok": True}), done)
     bad = rpc(tok["Marie"], "submit_quiz", {"p_course_id": course["id"], "p_answers": [0]})[1]
     good = rpc(tok["Marie"], "submit_quiz", {"p_course_id": course["id"], "p_answers": [1]})[1]
     ok("quiz graded on the server", not bad["passed"] and good["passed"] and good["score"] == 100)

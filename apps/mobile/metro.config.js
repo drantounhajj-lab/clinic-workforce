@@ -15,4 +15,15 @@ config.resolver.extraNodeModules = {
   "@clinic-workforce/timeclock": path.join(repoRoot, "packages/timeclock/src"),
 };
 
+// Browser tests only (E2E_SHIMS=1): the web build gets a stand-in for modules that have no web version.
+if (process.env.E2E_SHIMS === "1") {
+  const shims = path.join(repoRoot, "e2e/shims");
+  config.watchFolders.push(shims);
+  const resolve = config.resolver.resolveRequest;
+  config.resolver.resolveRequest = (context, moduleName, platform) =>
+    platform === "web" && moduleName === "expo-secure-store"
+      ? { type: "sourceFile", filePath: path.join(shims, "expo-secure-store.js") }
+      : (resolve ?? context.resolveRequest)(context, moduleName, platform);
+}
+
 module.exports = config;
